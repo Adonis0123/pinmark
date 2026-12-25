@@ -1,0 +1,15 @@
+node_modules/
+dist/
+build/
+coverage/
+.DS_Store
+.env
+.env.*
+*.log
+.wxt/
+.output/
+*.tsbuildinfo
+
+# Copied from packages/sdk and the root by the bundle step, so that npm packs them.
+packages/pinmark/README.md
+packages/pinmark/LICENSE

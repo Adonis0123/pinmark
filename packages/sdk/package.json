@@ -1,0 +1,34 @@
+{
+  "name": "@ua/sdk",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Embeddable annotator entry point.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./custom": {
+      "types": "./dist/custom.d.ts",
+      "default": "./dist/custom.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@ua/core": "workspace:*",
+    "@ua/plugins-builtin": "workspace:*",
+    "@ua/ui": "workspace:*"
+  },
+  "devDependencies": {
+    "happy-dom": "21.0.4"
+  }
+}

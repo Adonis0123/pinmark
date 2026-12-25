@@ -1,0 +1,61 @@
+{
+  "name": "@adonis0123/pinmark",
+  "version": "0.1.0",
+  "description": "Point at a spot on an image, write what should change, and hand the numbered picture and its text to an AI chat or to your own app.",
+  "keywords": [
+    "annotation",
+    "annotate",
+    "image",
+    "screenshot",
+    "feedback",
+    "bug-report",
+    "markup",
+    "redaction",
+    "ai",
+    "llm"
+  ],
+  "license": "MIT",
+  "homepage": "https://github.com/Adonis0123/pinmark#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Adonis0123/pinmark.git",
+    "directory": "packages/pinmark"
+  },
+  "bugs": {
+    "url": "https://github.com/Adonis0123/pinmark/issues"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./custom": {
+      "types": "./dist/custom.d.ts",
+      "default": "./dist/custom.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "unpkg": "./dist/pinmark.global.js",
+  "jsdelivr": "./dist/pinmark.global.js",
+  "files": [
+    "dist",
+    "THIRD-PARTY-NOTICES.md"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "bundle": "tsdown",
+    "test": "vitest run",
+    "lint": "eslint .",
+    "prepack": "pnpm -w build:npm"
+  },
+  "devDependencies": {
+    "tsdown": "0.23.12"
+  }
+}

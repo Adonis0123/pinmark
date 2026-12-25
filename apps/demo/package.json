@@ -1,0 +1,26 @@
+{
+  "name": "@ua/demo",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Acceptance demo pages.",
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "test": "vitest run",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "dev": "vite",
+    "preview": "vite preview",
+    "origins": "node scripts/serve-origins.ts"
+  },
+  "dependencies": {
+    "@ua/browser": "workspace:*",
+    "@ua/core": "workspace:*",
+    "@ua/plugins-builtin": "workspace:*",
+    "@ua/sdk": "workspace:*"
+  },
+  "devDependencies": {
+    "@ua/ui": "workspace:*",
+    "happy-dom": "21.0.4"
+  }
+}

@@ -1,0 +1,192 @@
+:root {
+  --ink: #0d0d0d;
+  --muted: #5f5f5f;
+  --line: #e6e6e6;
+  --blue: #2563eb;
+  font: 15px/1.6 system-ui, -apple-system, 'PingFang SC', sans-serif;
+  color: var(--ink);
+  background: #fff;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto;
+  max-width: 1280px;
+  padding: 0 32px 64px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  column-gap: 48px;
+  align-items: start;
+}
+h1 { margin: 0; font-size: 22px; line-height: 1.4; letter-spacing: -0.01em; }
+h2 { margin: 0; font-size: 17px; line-height: 1.5; }
+h3 { margin: 0 0 8px; font-size: 14px; }
+p { margin: 2px 0 0; color: var(--muted); max-width: 68ch; }
+button, select, input { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+
+.top {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px 40px;
+  align-items: end;
+  justify-content: space-between;
+  padding: 28px 0 20px;
+  border-bottom: 1px solid var(--line);
+}
+#settings { display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: center; }
+#settings label { display: inline-flex; gap: 8px; align-items: center; white-space: nowrap; }
+#settings select { height: 34px; padding: 0 8px; border: 1px solid #cfcfcf; border-radius: 8px; background: #fff; }
+#settings select:hover { border-color: #9a9a9a; }
+#settings input { accent-color: var(--blue); width: 16px; height: 16px; margin: 0; }
+
+main { display: grid; gap: 56px; padding-top: 36px; }
+.shot { position: relative; margin: 16px 0 0; }
+.shot img, dialog img, .trap img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 14px;
+  background: #f0f0f0;
+}
+.edit {
+  position: absolute;
+  left: 14px;
+  bottom: 14px;
+  height: 36px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 18px;
+  background: rgb(0 0 0 / 0.62);
+  color: #fff;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms linear;
+}
+.edit:hover { background: rgb(0 0 0 / 0.76); }
+.edit:active { background: #000; }
+.plain {
+  height: 34px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 9px;
+  background: #efefef;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms linear;
+}
+.plain:hover { background: #e3e3e3; }
+.plain:active { background: #d6d6d6; }
+.plain.primary { background: var(--blue); color: #fff; }
+.plain.primary:hover { background: #1d4ed8; }
+.plain.primary:active { background: #1e40af; }
+.row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+
+.bench { margin-top: 16px; display: grid; gap: 12px; }
+/* Room for the drop zone and its button, which a script fills in. */
+.bench:empty { min-height: 402px; }
+.bench-zone {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 340px;
+  padding: 32px 20px;
+  border: 2px dashed #b9c6dd;
+  border-radius: 16px;
+  background: #f6f8fc;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background-color 120ms linear, border-color 120ms linear;
+}
+.bench-zone:hover { background: #eef3fc; border-color: #8facdf; }
+.bench-zone:active { background: #e6edfb; }
+.bench-zone strong { color: var(--ink); font-size: 18px; line-height: 1.5; font-weight: 600; }
+.bench-icon { display: inline-flex; margin-bottom: 6px; color: var(--blue); }
+.bench[data-drop] :is(.bench-zone, .bench-picture) { border-color: var(--blue); background: #e6edfb; }
+kbd { padding: 2px 7px; border-radius: 6px; background: #fff; color: var(--ink); font: inherit; font-size: 14px; box-shadow: 0 1px 2px rgb(0 0 0 / 0.16); }
+.bench-picture { display: grid; place-items: center; overflow: hidden; border: 2px solid transparent; border-radius: 16px; background: #f0f0f0; }
+.bench-picture img { display: block; width: auto; height: auto; max-width: 100%; max-height: 560px; }
+.bench .row { align-items: center; }
+.bench-facts { color: var(--muted); font-size: 14px; }
+.bench-loading { display: grid; place-items: center; min-height: 340px; border-radius: 16px; background: #ececec; color: var(--muted); animation: bench-pulse 1.1s ease-in-out infinite alternate; }
+@keyframes bench-pulse { from { background: #f3f3f3; } to { background: #e4e4e4; } }
+.bench-problem { max-width: none; margin: 0; padding: 10px 14px; border-radius: 10px; background: #fdf1f1; color: #8e1f1f; }
+.bench-question { padding: 14px 16px; border-radius: 12px; background: #fdf6e7; }
+.bench-question p { margin: 0; color: #5c430f; }
+.bench-question .row { margin-top: 10px; }
+@media (prefers-reduced-motion: reduce) { .bench-loading { animation: none; } }
+
+.fits { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 24px; margin-top: 16px; }
+.fits figure { margin: 0; display: grid; gap: 10px; justify-items: start; }
+.fits img {
+  width: 230px;
+  height: 210px;
+  border: 6px solid #c9d6ee;
+  padding: 10px;
+  background: #f4f4f4;
+}
+
+.embed {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  margin: 16px 0;
+  max-width: 640px;
+  height: 220px;
+  border: 1px solid var(--line);
+}
+.embed-copy { display: flex; flex-direction: column; justify-content: center; gap: 4px; padding: 24px; }
+.embed iframe { width: 100%; height: 100%; border: 0; }
+
+/* No padding or border: the annotation layer covers the content box, the picture everything. */
+.sign-in { width: 320px; margin: 16px 0; }
+.sign-in form { display: grid; gap: 14px; padding: 24px; background: #f6f7f9; }
+.sign-in label { display: grid; gap: 6px; font-size: 13px; }
+.sign-in input { height: 36px; padding: 0 10px; border: 1px solid #c9c9c9; border-radius: 8px; background: #fff; font: inherit; }
+
+#outbox { position: sticky; top: 24px; margin-top: 36px; max-height: calc(100vh - 48px); overflow: auto; }
+.outbox-body { margin-top: 10px; }
+.outbox-body img { display: block; width: 100%; border-radius: 10px; margin-bottom: 10px; }
+.outbox-body h4 { margin: 0 0 6px; font-size: 13px; font-weight: 600; }
+.outbox-body .references { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
+.outbox-body figure { margin: 0; }
+.outbox-body figure img { height: 96px; object-fit: contain; margin: 0; background: #f4f4f4; }
+.outbox-body figcaption { margin-top: 4px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.outbox-body pre {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #f4f4f4;
+  font: 13px/1.55 ui-monospace, Menlo, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* The transform is deliberate: it breaks `position: fixed` layers that do not use the top layer. */
+dialog {
+  width: min(560px, calc(100vw - 32px));
+  padding: 20px;
+  border: 0;
+  border-radius: 16px;
+  transform: translateY(-12px);
+  box-shadow: 0 12px 40px rgb(0 0 0 / 0.2);
+}
+dialog::backdrop { background: rgb(0 0 0 / 0.4); }
+dialog img, .trap img { margin-top: 12px; }
+.trap { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; background: rgb(0 0 0 / 0.4); }
+.trap[hidden] { display: none; }
+.trap-card {
+  width: min(560px, calc(100vw - 32px));
+  padding: 20px;
+  border-radius: 16px;
+  background: #fff;
+  transform: translateY(-12px);
+}
+.trap-card:focus { outline: none; }
+
+@media (max-width: 960px) {
+  body { grid-template-columns: minmax(0, 1fr); padding: 0 20px 48px; }
+  #outbox { position: static; max-height: none; }
+}
+@media (max-width: 480px) { body { padding: 0 16px 40px; } }

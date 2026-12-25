@@ -1,0 +1,30 @@
+{
+  "name": "@ua/plugins-builtin",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Built-in capture, enricher, storage and output plugins.",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run --passWithNoTests",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@ua/browser": "workspace:*",
+    "@ua/core": "workspace:*"
+  },
+  "devDependencies": {
+    "happy-dom": "21.0.4"
+  }
+}

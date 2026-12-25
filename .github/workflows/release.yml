@@ -1,0 +1,196 @@
+# Runs when a version tag (v1.2.3) is pushed: checks the code and the name of the extension zip,
+# publishes packages/pinmark to npm and creates the GitHub Release with the extension zip.
+#
+# npm matches this file name exactly (case-sensitive) against the trusted publisher of the package,
+# so do not rename it. No npm token is stored anywhere: npm exchanges the OIDC token of the `publish`
+# job for a short-lived credential.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # Holds no credential, so the tests, the linter, the typecheck and the build of the extension zip run
+  # away from the OIDC token.
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Tag matches the package and the extension version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          pkg="$(node -p "require('./packages/pinmark/package.json').version")"
+          ext="$(node -p "require('./apps/extension/package.json').version")"
+          if [ "$TAG" != "v$pkg" ] || [ "$TAG" != "v$ext" ]; then
+            echo "::error::Tag $TAG must be v plus the version in packages/pinmark/package.json ($pkg) and in apps/extension/package.json ($ext). Delete the tag, set both versions and tag again."
+            exit 1
+          fi
+
+      # Before anything is published: the GitHub Release takes its notes from this section.
+      - name: CHANGELOG.md has a section for this version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: sh .github/scripts/changelog-section.sh "${TAG#v}" > /dev/null
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm build
+
+      - run: pnpm typecheck
+
+      - run: pnpm lint
+
+      - run: pnpm -r test
+
+      # The last job uploads this file. A name other than the one it looks for would fail the release
+      # after npm has the version, so the name is proven here, before `publish` can start. The last
+      # job builds the zip again from the same commit and takes it through the same script.
+      - name: The extension zip has the name that the release uploads
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          pnpm release:extension
+          sh .github/scripts/extension-zip.sh "${TAG#v}"
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Must equal the environment name of the trusted publisher on npmjs.com. The GitHub environment
+    # "npm" allows only tags that match v*.
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      - name: Use npm 11.5.1 or later (needed for trusted publishing)
+        run: |
+          npm install -g npm@11.21.0 # pinned: this job holds id-token: write; bump deliberately
+          npm -v
+          node -e '
+            const v = process.argv[1]
+            const [a, b, c] = v.split(".").map(Number)
+            if (!(a > 11 || (a === 11 && (b > 5 || (b === 5 && c >= 1))))) {
+              console.error("::error::npm " + v + " is older than 11.5.1; trusted publishing needs 11.5.1 or later.")
+              process.exit(1)
+            }
+          ' "$(npm -v)"
+
+      # --ignore-scripts keeps the install scripts of dependencies away from a job that can publish.
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+
+      # E404 means this version is not on npm yet; any other failure stops the job, so a network or
+      # registry problem never looks like "not published".
+      - name: Skip if this version is already on npm
+        id: npm
+        working-directory: packages/pinmark
+        run: |
+          spec="$(node -p "const p = require('./package.json'); p.name + '@' + p.version")"
+          if out="$(npm view "$spec" version 2>"$RUNNER_TEMP/npm-view.err")"; then
+            if [ -n "$out" ]; then
+              echo "::notice::$spec is already on npm (the first release is published by hand); skipping npm publish."
+              echo "published=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "published=false" >> "$GITHUB_OUTPUT"
+            fi
+          elif grep -q E404 "$RUNNER_TEMP/npm-view.err"; then
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          else
+            cat "$RUNNER_TEMP/npm-view.err"
+            echo "::error::Could not check whether $spec is on npm (see above)."
+            exit 1
+          fi
+
+      # `prepack` of packages/pinmark builds the bundle (`pnpm -w build:npm`) before npm packs it.
+      # Trusted publishing adds provenance on its own, because the repository and the package are public.
+      # A pre-release version (1.2.0-beta.1) goes out under the dist-tag "next", not "latest".
+      - name: Publish to npm
+        if: steps.npm.outputs.published == 'false'
+        working-directory: packages/pinmark
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          case "$version" in
+            *-*) npm publish --access public --tag next ;;
+            *) npm publish --access public ;;
+          esac
+
+  github-release:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Build the extension zip
+        run: pnpm release:extension
+
+      # Only this step receives the token. While the version is 0.x, or a pre-release such as
+      # 1.2.0-beta.1, the release is marked as a pre-release.
+      # A second run does not fail: it puts the zip on the release that exists and keeps its notes.
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          zip="$(sh .github/scripts/extension-zip.sh "$version")"
+          sh .github/scripts/changelog-section.sh "$version" > "$RUNNER_TEMP/release-notes.md"
+
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "::notice::The release $TAG exists; replacing its zip and keeping its notes."
+            gh release upload "$TAG" "$zip" --clobber
+            exit 0
+          fi
+
+          set -- "$TAG" "$zip" --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/release-notes.md"
+          case "$version" in
+            0.* | *-*) set -- "$@" --prerelease ;;
+          esac
+          gh release create "$@"

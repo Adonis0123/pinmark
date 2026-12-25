@@ -1,0 +1,44 @@
+body {
+  width: 320px;
+  margin: 0;
+  padding: 16px 18px;
+  box-sizing: border-box;
+  background: #fff;
+  color: #0f172a;
+  font:
+    14px/1.6 system-ui,
+    sans-serif;
+}
+
+h1 {
+  margin: 0 0 8px;
+  font-size: 16px;
+  line-height: 1.4;
+}
+
+p {
+  margin: 0 0 8px;
+}
+
+.hint {
+  color: #5b6472;
+  font-size: 13px;
+}
+
+a {
+  color: #2563eb;
+}
+
+a:hover {
+  color: #1d4ed8;
+}
+
+a:active {
+  color: #1e40af;
+}
+
+:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+  border-radius: 2px;
+}

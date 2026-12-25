@@ -1,0 +1,158 @@
+<!doctype html>
+<!--
+  Real hit testing with layers that are visible but cannot be clicked, and with ways to hide text.
+  From packages/browser run `pnpm exec vite --host 127.0.0.1 --port 4320 --strictPort`, open
+  http://127.0.0.1:4320/test-pages/overlays.html and call `await runCases()` in the console.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>@ua/browser overlay cases</title>
+    <style>
+      body { margin: 0; font: 14px/20px system-ui, sans-serif; }
+      #cases { display: grid; grid-template-columns: repeat(5, 190px); gap: 6px; padding: 6px; }
+      .case { position: relative; height: 92px; overflow: hidden; outline: 1px solid #bbb; }
+      .case > small { position: absolute; left: 4px; bottom: 0; font-size: 10px; color: #555; }
+      .under { position: absolute; left: 10px; top: 10px; width: 160px; height: 50px; }
+      .over { position: absolute; left: 10px; top: 10px; width: 160px; height: 50px; background: #fd8; }
+      .through { pointer-events: none; }
+      .pseudo::after { content: 'OVERLAY TEXT'; position: absolute; inset: 10px 20px 32px 10px; background: #fd8; }
+      .pseudo.none::after { pointer-events: none; }
+      .strong { pointer-events: none !important; }
+      #backdrop::backdrop { background: rgb(0 0 0 / 0.1); }
+    </style>
+  </head>
+  <body>
+    <div id="cases"></div>
+    <dialog id="backdrop" style="width: 400px; height: 120px; padding: 10px"><p style="margin: 0; height: 100px">DIALOG TEXT</p></dialog>
+    <div id="popover" popover="manual" style="inset: auto; left: 50%; top: 50%; width: 80px; margin: 0; background: #fd8">POPOVER</div>
+    <script type="module">
+      import * as ua from '/src/index.ts';
+
+      const UNDER = '<button class="under">UNDER</button>';
+      const OVER = 'OVERLAY TEXT';
+      /**
+       * `top`: what a person sees at the point. `high`: the only answer that may be `high`; without it
+       * no answer may, because the click target and the visible layer differ or cannot be compared.
+       */
+      const cases = [
+        { name: 'plain button', top: 'button', high: 'button "UNDER"', html: UNDER },
+        { name: 'pointer-events none', top: 'div OVERLAY', html: `${UNDER}<div class="over through">${OVER}</div>` },
+        { name: 'none !important', top: 'div OVERLAY', html: `${UNDER}<div class="over strong">${OVER}</div>` },
+        { name: 'inline none !important', top: 'div OVERLAY', html: `${UNDER}<div class="over" style="pointer-events:none!important">${OVER}</div>` },
+        { name: 'none parent, auto child', top: 'b OVERLAY', high: 'b "OVERLAY TEXT"', html: `${UNDER}<div class="over through"><b style="pointer-events:auto;display:block;height:50px">${OVER}</b></div>` },
+        { name: 'auto parent, none child', top: 'b OVERLAY', html: `<div class="under">UNDER</div><section class="under"><b class="through" style="display:block;height:50px;background:#fd8">${OVER}</b></section>` },
+        { name: 'inert', top: 'div OVERLAY', html: `${UNDER}<div class="over" inert>${OVER}</div>` },
+        { name: 'visible in hidden parent', top: 'b OVERLAY', html: `${UNDER}<div class="over through" style="visibility:hidden"><b style="visibility:visible;display:block;height:50px;background:#fd8">${OVER}</b></div>` },
+        { name: 'svg overlay', top: 'svg', html: `${UNDER}<svg class="over through" style="background:none"><rect width="160" height="50" fill="#fd8"/></svg>` },
+        { name: 'svg overlay, empty here', top: 'button', high: 'button "UNDER"', html: `${UNDER}<svg class="over through" style="background:none"><rect width="10" height="10" fill="#fd8"/></svg>` },
+        { name: '::after, clickable', top: 'pseudo text', html: UNDER, cls: 'pseudo' },
+        { name: '::after, not clickable', top: 'pseudo text', html: UNDER, cls: 'pseudo none' },
+        { name: 'disabled button on top', top: 'button OVERLAY', high: 'button "OVERLAY TEXT"', html: `${UNDER}<button disabled class="over">${OVER}</button>` },
+        { name: 'overlay on disabled', top: 'div OVERLAY', html: `<button disabled class="under">UNDER</button><div class="over through">${OVER}</div>` },
+        { name: 'open shadow overlay', top: 'b OVERLAY', html: `${UNDER}<x-over></x-over>`, shadow: 'open' },
+        { name: 'closed shadow overlay', top: 'closed host', html: `${UNDER}<x-over class="over" style="background:none"></x-over>`, shadow: 'closed' },
+        { name: 'transparent container', top: 'button', high: 'button "UNDER"', html: `${UNDER}<div class="over through" style="background:none"></div>` },
+        { name: 'transparent, clickable', top: 'button', html: `${UNDER}<div class="over" style="background:none"></div>` },
+        { name: 'icon in button', top: 'svg in button', high: 'button ""', html: `<button class="under"><svg class="through" width="100" height="40"><rect width="100" height="40"/></svg></button>` },
+        { name: 'box, half covered', top: 'part div OVERLAY', html: `${UNDER}<div class="over through" style="width:60px">${OVER}</div>`, box: true },
+        { name: 'box, centre covered', top: 'part div OVERLAY', html: `${UNDER}<div class="over through" style="left:70px;width:40px;top:25px;height:20px">${OVER}</div>`, box: true },
+        { name: 'overlay below', top: 'button', high: 'button "UNDER"', html: `<div class="over through">${OVER}</div>${UNDER}` },
+        { name: 'inert, collapsed', top: 'button', high: 'button "UNDER"', html: `${UNDER}<div inert style="position:absolute;height:0;width:190px;overflow:hidden"><p style="height:80px;margin:0">COLLAPSED</p></div>` },
+      ];
+      const hidden = [
+        ['filter: opacity(0)', '<b style="filter:opacity(0)">GHOST</b>'],
+        ['content-visibility: hidden', '<b style="display:block;content-visibility:hidden">GHOST</b>'],
+        ['sr-only (clip)', '<b style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)">GHOST</b>'],
+        ['sr-only (clip, large)', '<b style="position:absolute;clip:rect(0,0,0,0)">GHOST</b>'],
+        ['clip-path: inset(100%)', '<b style="display:inline-block;clip-path:inset(100%)">GHOST</b>'],
+        ['clip-path: inset(50%)', '<b style="display:inline-block;clip-path:inset(50%)">GHOST</b>'],
+        ['transform: scale(0)', '<b style="display:inline-block;transform:scale(0)">GHOST</b>'],
+        ['scale: 0', '<b style="display:inline-block;scale:0">GHOST</b>'],
+        ['max-height: 0', '<b style="display:block;max-height:0;overflow:hidden">GHOST</b>'],
+        ['color: transparent', '<b style="color:transparent">GHOST</b>'],
+        ['font-size: 0', '<b style="font-size:0">GHOST</b>'],
+        ['text-indent: -9999px', '<b style="display:block;text-indent:-9999px">GHOST</b>'],
+        ['left: -9999px', '<b style="position:absolute;left:-9999px">GHOST</b>'],
+        ['closed details', '<details><summary>More</summary>GHOST</details>'],
+        ['canvas fallback', '<canvas width="5" height="5">GHOST</canvas>'],
+        ['gradient text (visible)', '<b style="color:transparent;background:linear-gradient(red,blue);background-clip:text">SHOWN</b>'],
+      ];
+      const grid = document.querySelector('#cases');
+      grid.innerHTML =
+        cases.map((c, i) => `<div class="case ${c.cls ?? ''}" data-case="${i}">${c.html}<small>${c.name}</small></div>`).join('') +
+        hidden.map(([name, html], i) => `<div class="case"><div data-hidden="${i}" style="height:60px">Seen ${html} End</div><small>${name}</small></div>`).join('');
+      cases.forEach((c, i) => {
+        if (!c.shadow) return;
+        const root = grid.querySelector(`[data-case="${i}"] x-over`).attachShadow({ mode: c.shadow });
+        root.innerHTML = `<b style="position:absolute;left:10px;top:10px;width:160px;height:50px;background:#fd8;pointer-events:none">${OVER}</b>`;
+        if (c.shadow === 'closed') root.querySelector('b').style.cssText += 'left:0;top:0';
+      });
+
+      const describe = (dom) =>
+        dom.status === 'matched'
+          ? dom.matches.map((m) => `${m.confidence} ${m.tagName} ${JSON.stringify(m.textSnippet ?? '')}`).join(' + ')
+          : dom.status;
+      const resolve = async (rect, snapshot) => {
+        const [w, h] = [snapshot.viewport.w / 100, snapshot.viewport.h / 100];
+        const shape = rect.w
+          ? { kind: 'box', bboxPct: { x: rect.x / w, y: rect.y / h, w: rect.w / w, h: rect.h / h } }
+          : { kind: 'pin', pointPct: { x: rect.x / w, y: rect.y / h } };
+        return ua.resolveDomAt(shape, snapshot);
+      };
+      const verdict = ({ name, top, high }, dom) => {
+        const isHigh = dom.status === 'matched' && dom.matches[0].confidence === 'high';
+        const good = high ? describe(dom) === `high ${high}` : !isHigh;
+        return `${good ? 'ok ' : 'BAD'} | ${name} | on top: ${top} | ${describe(dom)}`;
+      };
+      /** A modal makes the rest of the page inert, so it gets a snapshot of its own. */
+      async function runModalCases() {
+        const dialog = document.querySelector('#backdrop');
+        dialog.showModal();
+        const popover = document.querySelector('#popover');
+        popover.showPopover();
+        try {
+          const snapshot = ua.prepareDomSnapshot();
+          const d = dialog.getBoundingClientRect();
+          const p = popover.getBoundingClientRect();
+          const under = grid.querySelector('[data-case="0"] button').getBoundingClientRect();
+          return [
+            verdict(
+              { name: 'text in modal, page below', top: 'p DIALOG', high: 'p "DIALOG TEXT"' },
+              await resolve({ x: d.x + 30, y: d.y + 25 }, snapshot),
+            ),
+            verdict(
+              { name: '::backdrop over button', top: 'backdrop' },
+              await resolve({ x: under.x + 30, y: under.y + 10 }, snapshot),
+            ),
+            verdict(
+              { name: 'inert popover over modal', top: 'div POPOVER' },
+              await resolve({ x: p.x + 10, y: p.y + 10 }, snapshot),
+            ),
+          ];
+        } finally {
+          popover.hidePopover();
+          dialog.close();
+        }
+      }
+      /** One line per case; `BAD` when a layer that is not on top got `high`, or lost it for nothing. */
+      async function runCases() {
+        const snapshot = ua.prepareDomSnapshot();
+        const lines = [];
+        for (const [i, c] of cases.entries()) {
+          const cell = grid.querySelector(`[data-case="${i}"]`).getBoundingClientRect();
+          const rect = c.box ? { x: cell.x + 12, y: cell.y + 12, w: 156, h: 46 } : { x: cell.x + 40, y: cell.y + 20 };
+          const dom = await resolve(rect, snapshot);
+          lines.push(verdict(c, dom));
+        }
+        for (const [i, [name]] of hidden.entries()) {
+          const cell = grid.querySelector(`[data-hidden="${i}"]`).getBoundingClientRect();
+          const text = describe(await resolve({ x: cell.x + 150, y: cell.y + 55 }, snapshot));
+          lines.push(`${text.includes('GHOST') || (name.includes('visible)') && !text.includes('SHOWN')) ? 'BAD' : 'ok '} | ${name} | ${text}`);
+        }
+        return [...lines, ...(await runModalCases())];
+      }
+      Object.assign(window, { ua, runCases });
+    </script>
+  </body>
+</html>

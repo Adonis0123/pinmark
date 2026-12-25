@@ -1,0 +1,23 @@
+{
+  "name": "@ua/core",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Host-free annotation contract, geometry, redaction and plugin scheduling.",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "test": "vitest run",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  }
+}

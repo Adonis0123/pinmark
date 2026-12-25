@@ -1,0 +1,9 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["node"],
+    "exactOptionalPropertyTypes": true,
+    "noEmit": true
+  },
+  "include": ["src"]
+}

@@ -1,0 +1,31 @@
+{
+  "name": "@ua/browser",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Browser kernel: DOM hit testing, bitmap compositing, IndexedDB adapter.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run --passWithNoTests",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@medv/finder": "4.0.2",
+    "@ua/core": "workspace:*"
+  },
+  "devDependencies": {
+    "fake-indexeddb": "6.2.9",
+    "happy-dom": "21.0.4"
+  },
+  "sideEffects": false
+}

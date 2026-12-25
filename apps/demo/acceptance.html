@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>pinmark 验收演示</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/src/demo.css" />
+  </head>
+  <body>
+    <header class="top">
+      <div class="title">
+        <h1>pinmark 验收演示</h1>
+        <p>贴一张图，或点图上的「标注」，就能点击落点、拖拽画框。导出和发送会写入系统剪贴板，发送的内容同时显示在右侧。</p>
+        <p>「无 CORS 图片」和「跨域 iframe」两节要用另外两个本地源：在 <code>apps/demo</code> 目录另开一个终端运行 <code>pnpm origins</code>，它占用 4331 和 4332 端口，按 Ctrl+C 停止。其余各节不需要它。最简单的示例在<a href="/">快速上手页</a>。</p>
+      </div>
+      <form id="settings" aria-label="演示设置">
+        <label>输出
+          <select name="output">
+            <option value="ai-clipboard-som">标号图和 Markdown</option>
+            <option value="image-edit-prompt">修图 Prompt</option>
+            <option value="screenshot-export">纯截图</option>
+          </select>
+        </label>
+        <label>存储
+          <select name="storage">
+            <option value="memory">内存</option>
+            <option value="history">本机历史（IndexedDB）</option>
+            <option value="off">关闭</option>
+          </select>
+        </label>
+        <label>标注层语言
+          <select name="language">
+            <option value="auto">跟随浏览器</option>
+            <option value="zh">中文</option>
+            <option value="en">English</option>
+          </select>
+        </label>
+        <label class="check"><input type="checkbox" name="slow" />模拟慢加载</label>
+        <label class="check"><input type="checkbox" name="fail" />模拟发送失败</label>
+      </form>
+    </header>
+
+    <main>
+      <section id="workbench">
+        <h2>贴图工作台</h2>
+        <p>截图或设计稿贴进来，直接开始标。写批注时还能再贴图，当作这一条的参考图。</p>
+        <div class="bench"></div>
+      </section>
+
+      <section id="basic">
+        <h2>同源图片</h2>
+        <p>全屏标注，图片类导出全部可用。</p>
+        <figure class="shot">
+          <img id="room" src="/images/room.png" width="1200" height="800" alt="客厅插画：沙发、落地灯和绿植" />
+          <button type="button" class="edit" data-open="room">标注</button>
+        </figure>
+      </section>
+
+      <section id="no-cors">
+        <h2>无 CORS 图片</h2>
+        <p>图片来自 4331 端口，响应不带跨域许可。落点和坐标文字可用，图片类导出会提示原因。</p>
+        <figure class="shot">
+          <img id="foreign" src="http://localhost:4331/room.png" width="1200" height="800" alt="外部源的客厅插画" />
+          <button type="button" class="edit" data-open="foreign">标注</button>
+        </figure>
+      </section>
+
+      <section id="object-fit">
+        <h2>object-fit</h2>
+        <p>边框 6px，内边距 10px，标注层贴在图片上。点空白处不会落点。</p>
+        <div class="fits"></div>
+      </section>
+
+      <section id="dialogs">
+        <h2>弹窗</h2>
+        <p>标注层要能在两种弹窗里点击和输入。</p>
+        <div class="row">
+          <button type="button" class="plain" id="open-native">打开原生 dialog</button>
+          <button type="button" class="plain" id="open-trap">打开焦点陷阱弹窗</button>
+        </div>
+      </section>
+
+      <section id="iframe">
+        <h2>跨域 iframe</h2>
+        <p>右侧内容来自 4332 端口。标注落在上面时，定位信息降级为「跨域 iframe」。</p>
+        <div class="embed" id="embed" data-snapshot="/images/embed.png">
+          <div class="embed-copy"><strong>门店信息</strong><span>周一至周日 10:00–21:00</span><span>可停车，可带宠物</span></div>
+          <iframe src="http://localhost:4332/" title="第三方预约表单"></iframe>
+        </div>
+        <button type="button" class="plain" data-open="embed" data-layout="inline">标注这块区域</button>
+      </section>
+
+      <section id="sign-in">
+        <h2>密码框自动涂黑</h2>
+        <p>截图由页面自己提供。标注层打开时，密码框所在的区域已经是黑的，导出的图也一样。</p>
+        <div class="sign-in" id="login" data-snapshot="/images/sign-in.png"><form>
+          <strong>登录门店后台</strong>
+          <label>账号<input type="text" value="demo-shop" autocomplete="off" /></label>
+          <label>密码<input type="password" value="not-a-real-password" autocomplete="off" /></label>
+        </form></div>
+        <button type="button" class="plain" data-open="login" data-layout="inline">标注这张表单</button>
+      </section>
+    </main>
+
+    <aside id="outbox" aria-live="polite">
+      <h2>发送结果</h2>
+      <div class="outbox-body"></div>
+    </aside>
+
+    <dialog id="native">
+      <h2>原生 dialog</h2>
+      <img id="native-img" src="/images/room.png" width="1200" height="800" alt="弹窗里的客厅插画" />
+      <div class="row">
+        <button type="button" class="plain primary" data-open="native-img">标注</button>
+        <button type="button" class="plain" data-close>关闭</button>
+      </div>
+    </dialog>
+
+    <div id="trap" class="trap" hidden>
+      <div class="trap-card" role="dialog" aria-modal="true" aria-label="焦点陷阱弹窗" tabindex="-1">
+        <h2>焦点陷阱弹窗</h2>
+        <img id="trap-img" src="/images/room.png" width="1200" height="800" alt="弹窗里的客厅插画" />
+        <div class="row">
+          <button type="button" class="plain primary" data-open="trap-img">标注</button>
+          <button type="button" class="plain" data-close>关闭</button>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/acceptance.ts"></script>
+  </body>
+</html>

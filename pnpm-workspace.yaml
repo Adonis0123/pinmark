@@ -1,0 +1,12 @@
+packages:
+  - packages/*
+  - apps/*
+
+# esbuild ships its binary as an optional dependency; the install script is not needed.
+allowBuilds:
+  esbuild: false
+
+# tsdown offers a coding-agent skill; the build does not use it.
+permissions:
+  tsdown:
+    skills: false

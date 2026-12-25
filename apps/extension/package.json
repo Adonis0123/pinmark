@@ -1,0 +1,27 @@
+{
+  "name": "@ua/extension",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Chrome MV3 extension.",
+  "type": "module",
+  "scripts": {
+    "build": "wxt build && node -p \"'Load unpacked: ' + path.resolve('build/pinmark-extension')\"",
+    "zip": "wxt zip",
+    "test": "vitest run",
+    "lint": "eslint . --ignore-pattern build/",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@ua/browser": "workspace:*",
+    "@ua/core": "workspace:*",
+    "@ua/plugins-builtin": "workspace:*",
+    "@ua/ui": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.3.10",
+    "fake-indexeddb": "^6.2.9",
+    "happy-dom": "^21.0.4",
+    "vite": "^7.3.8",
+    "wxt": "^0.21.5"
+  }
+}

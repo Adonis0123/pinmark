@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>pinmark quick start</title>
+    <link rel="icon" href="data:," />
+    <style>
+      * { box-sizing: border-box; }
+      body { max-width: 760px; margin: 40px auto; padding: 0 20px 64px; font: 16px/1.5 system-ui; color: #1c1c1e; }
+      h1 { margin: 0 0 4px; font-size: 28px; line-height: 1.25; }
+      h2 { margin: 0 0 4px; font-size: 18px; line-height: 1.4; }
+      p { margin: 0 0 12px; color: #55555b; }
+      img { display: block; max-width: 100%; height: auto; border-radius: 12px; }
+      #photo { margin: 20px 0; }
+      .ways { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; margin: 16px 0 40px; }
+      .way { display: flex; flex-direction: column; padding: 16px; border: 1px solid #e3e3e6; border-radius: 12px; }
+      .way p { flex: 1; }
+      .way pre { margin: 0 0 12px; }
+      .way .state { flex: none; margin: 12px 0 0; font-size: 14px; }
+      button { align-self: start; padding: 10px 20px; border: 0; border-radius: 999px; font: inherit; color: #fff; background: #1c1c1e; cursor: pointer; }
+      button:focus-visible, a:focus-visible { outline: 3px solid #0a84ff; outline-offset: 2px; }
+      #received { scroll-margin-top: 80px; color: #55555b; }
+      #received img { margin-bottom: 12px; }
+      pre { margin: 0; padding: 12px 16px; border-radius: 12px; color: #1c1c1e; background: #f2f2f4; font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+      code { font: inherit; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+      footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid #e3e3e6; color: #55555b; font-size: 14px; }
+      a { color: #0a58ca; }
+    </style>
+  </head>
+  <body>
+    <h1>pinmark quick start</h1>
+    <p>Pick one of the two buttons, click a spot on the picture, write what should change and press Enter.</p>
+    <img id="photo" src="/images/room.png" width="1200" height="800" alt="Living room with a sofa, a lamp and plants" />
+
+    <pre><code>import { annotate } from '@adonis0123/pinmark';
+
+const photo = document.querySelector('#photo');</code></pre>
+
+    <div class="ways">
+      <section class="way">
+        <h2>Send it to your own code</h2>
+        <p>With <code>onSend</code> the main button reads Send, and your function receives the text and the numbered picture.</p>
+        <pre><code>annotate(photo, {
+  onSend: ({ text, image }) => {
+    show(text, image);
+  },
+});</code></pre>
+        <button id="send" type="button">Annotate and send</button>
+      </section>
+
+      <section class="way">
+        <h2>Copy it for an AI chat</h2>
+        <p>Without <code>onSend</code> the main button reads Copy for AI. It copies the text first and then offers the numbered picture.</p>
+        <pre><code>annotate(photo);</code></pre>
+        <button id="copy" type="button">Annotate and copy</button>
+        <p id="copied" class="state" role="status">Nothing copied yet.</p>
+      </section>
+    </div>
+
+    <h2>What onSend received</h2>
+    <div id="received" aria-live="polite">Nothing yet. Press “Annotate and send”, add a comment, then press Send.</div>
+
+    <footer>
+      For contributors: the <a href="/acceptance.html">acceptance page</a> runs the same layer on harder
+      cases, and the <a href="/composer.html">composer page</a> shows the comment field alone.
+    </footer>
+
+    <script type="module" src="/src/quickstart.ts"></script>
+  </body>
+</html>
