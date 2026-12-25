@@ -1,7 +1,14 @@
 # Changelog
 
-Changes that users of the npm package or of the Chrome extension can notice. Versions follow
+Changes that users of the npm package can notice. Versions follow
 [Semantic Versioning](https://semver.org/). Before 1.0, a minor version may change the API.
+
+## Unreleased
+
+### Removed
+
+- The Chrome extension. It was never listed on the Chrome Web Store and had to be loaded by hand.
+  The zip of release 0.1.0 stays where it is and gets no updates. The npm package is unchanged.
 
 ## 0.1.0 - 2026-12-25
 

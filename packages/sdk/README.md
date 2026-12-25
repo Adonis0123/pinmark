@@ -1,8 +1,7 @@
 # @adonis0123/pinmark
 
-Lets people point at an image, write comments on it and send the result to your page. The same canvas
-is also a Chrome extension for any web page: see the
-[repository](https://github.com/Adonis0123/pinmark#readme).
+Lets people point at an image, write comments on it and send the result to your page.
+Source and changelog: [repository](https://github.com/Adonis0123/pinmark#readme).
 
 ## Quick start
 

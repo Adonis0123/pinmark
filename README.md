@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md)
 
-Point at a spot on an image or a web page, write what should change, and hand the numbered picture and its text to an AI chat or to your own app. pinmark is one annotation canvas with two hosts: an SDK you embed in a web page, and a Chrome extension that works on any page.
+Point at a spot on an image, write what should change, and hand the numbered picture and its text to an AI chat or to your own app. pinmark is an annotation canvas you embed in a web page: one npm package, or one script tag.
 
 ![The pinmark layer on a picture of a living room: two numbered marks, and a third note being written](docs/images/annotate-en.png)
 
@@ -61,25 +61,9 @@ Without a build step, use the single file `dist/pinmark.global.js` of the packag
 
 Options, what `onSend` receives, switching built-in plugins off and writing your own are in [packages/sdk/README.md](packages/sdk/README.md). The runnable example is [apps/demo/index.html](apps/demo/index.html) with [apps/demo/src/quickstart.ts](apps/demo/src/quickstart.ts).
 
-## Use it on any web page (Chrome extension)
-
-The extension is a pre-release. It is not on the Chrome Web Store: you download a zip file and load it yourself, and it does not update on its own. The 0.1.0 zip is checked by automated tests only: it has not yet been tried by hand in a real Chrome, so expect rough edges and please report what you hit.
-
-1. Download `pinmark-extension-0.1.0.zip` from the [Releases page](https://github.com/Adonis0123/pinmark/releases) and unzip it into a folder of its own.
-2. Open `chrome://extensions`, switch on **Developer mode**, click **Load unpacked** and pick that folder (the one that holds `manifest.json`).
-3. A practice page opens. Annotate the sample picture there once.
-4. On any `http` or `https` page, click the pinmark icon (it may sit behind the puzzle-piece menu; pin it), or press `Alt+Shift+P`, or use the context menu.
-5. Click a spot, type, press Enter, then **Copy for AI** and, after a look at the preview, **Copy**. Paste the text into your AI chat, come back, press **Copy image** and paste that too.
-
-The buttons follow the language of the browser: a Chinese browser shows **复制给 AI**, **复制** and **复制图片**.
-
-The screenshot is of the visible part of the page only. Browser pages such as `chrome://` cannot be annotated; the extension says so when you try.
-
-For a newer version, download its zip, replace the folder and press the reload button of pinmark on `chrome://extensions`.
-
 ## What leaves your machine
 
-Nothing, unless you send it. Before anything is copied or sent you see exactly what leaves. Areas you black out are removed from every exported picture, and in the extension password fields are blacked out for you. Annotations stay in memory. Only the SDK can keep a history, and only if you switch it on.
+Nothing, unless you send it. Before anything is copied or sent you see exactly what leaves. Areas you black out are removed from every exported picture. Annotations stay in memory. A history is kept only if you switch it on.
 
 ## Run it from source
 
@@ -94,12 +78,12 @@ pnpm dev
 
 `pnpm dev` builds the packages and opens the quick-start page. Press **Annotate and send**, click the picture, type a comment and press Enter. Then press **Send**, check the preview and press **Send now**. The page shows what your code would receive. **Annotate and copy** opens the same layer without `onSend`.
 
-`pnpm build` also writes the extension to `apps/extension/build/pinmark-extension`, which **Load unpacked** accepts as it is, and the files of the npm package to `packages/pinmark/dist`.
+`pnpm build` also writes the files of the npm package to `packages/pinmark/dist`.
 
 ## Develop
 
 ```bash
-pnpm build   # all packages, the extension and the npm bundle
+pnpm build   # all packages and the npm bundle
 pnpm test    # build, then every test
 pnpm lint
 ```
@@ -118,7 +102,7 @@ Five packages under `packages/` hold the source, and a sixth bundles them for np
 
 Everything that leaves goes through one exit in core. An output formats its payload, core redacts the text (query values in URLs, local file paths) and rejects any picture that was not redrawn with the blacked-out areas, and only that result can be delivered. The send preview shows the same result, so what people check is what leaves.
 
-`apps/extension` is the Chrome MV3 extension: it mounts the same layer on a screenshot of the tab. `apps/demo` holds the quick start and, for contributors, the acceptance page.
+`apps/demo` holds the quick start and, for contributors, the acceptance page.
 
 ## License
 

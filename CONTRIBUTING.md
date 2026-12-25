@@ -16,7 +16,7 @@ pnpm dev         # builds the packages and opens the quick-start page
 
 | Command | What it does |
 | --- | --- |
-| `pnpm build` | Builds every package, the extension and the npm bundle. |
+| `pnpm build` | Builds every package and the npm bundle. |
 | `pnpm test` | Builds, then runs every test. |
 | `pnpm lint` | ESLint in every package. |
 | `pnpm typecheck` | `tsc --noEmit` in every package. Run it before you push. |
@@ -35,7 +35,6 @@ pull request and on each push to `main`.
 | `packages/plugins-builtin` | Capture, context, storage and output plugins. |
 | `packages/sdk` | The embeddable entry, and the README of the npm package. |
 | `packages/pinmark` | The npm package `@adonis0123/pinmark`. It has no source of its own: it bundles `packages/sdk` and everything that needs into `dist`. |
-| `apps/extension` | The Chrome MV3 extension, built with WXT. |
 | `apps/demo` | The quick-start page and the acceptance page. |
 
 The packages named `@ua/*` are private and never published. Only `packages/pinmark` goes to npm, so
@@ -52,9 +51,8 @@ its `package.json` must not name a workspace package: npm ships that file as it 
 A release is a pushed tag. `.github/workflows/release.yml` publishes; after the first version nobody
 runs `npm publish` by hand.
 
-1. Set the same new version in `packages/pinmark/package.json` and `apps/extension/package.json`, and
-   add a section `## <version> - <date>` to `CHANGELOG.md`. The READMEs name the version in the CDN
-   address and in the zip file name.
+1. Set the new version in `packages/pinmark/package.json` and add a section
+   `## <version> - <date>` to `CHANGELOG.md`. The READMEs name the version in the CDN address.
 2. Commit, push to `main` and wait until CI is green there.
 3. Tag that commit and push only this tag:
 
@@ -67,9 +65,9 @@ The workflow runs three jobs, one after the other:
 
 | Job | What it does |
 | --- | --- |
-| `verify` | Stops unless the tag is `v` plus both versions and `CHANGELOG.md` has a section for the version. Then build, typecheck, lint and test. Last it runs `pnpm release:extension` and stops unless that wrote `pinmark-extension-<version>.zip`, so a zip that the last job could not find never leaves a version on npm without its release. |
+| `verify` | Stops unless the tag is `v` plus the package version and `CHANGELOG.md` has a section for the version. Then build, typecheck, lint and test. |
 | `publish` | Publishes `packages/pinmark` to npm with trusted publishing: npm accepts the identity of this workflow in the GitHub environment `npm`, so no token is stored, and the version gets provenance. A version that is on npm already is skipped. |
-| `github-release` | Runs `pnpm release:extension` again and creates the GitHub Release with `pinmark-extension-<version>.zip` and the changelog section as its notes. A `0.x` version and a version with a suffix, such as `1.2.0-beta.1`, are marked as a pre-release. |
+| `github-release` | Creates the GitHub Release with the changelog section as its notes. A `0.x` version and a version with a suffix, such as `1.2.0-beta.1`, are marked as a pre-release. |
 
 A job that failed can be run again from the Actions page. Do not move a tag that was pushed: fix the
 problem and release the next patch version.

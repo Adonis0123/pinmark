@@ -9,7 +9,6 @@
   "scripts": {
     "build": "pnpm -r build && pnpm --filter @adonis0123/pinmark bundle",
     "build:npm": "pnpm --filter \"@ua/sdk...\" build && pnpm --filter @adonis0123/pinmark bundle",
-    "release:extension": "pnpm --filter \"@ua/extension^...\" build && pnpm --filter @ua/extension zip",
     "dev": "pnpm -r build && pnpm --filter @ua/demo dev --open",
     "test": "pnpm build && pnpm -r test",
     "lint": "pnpm -r lint",

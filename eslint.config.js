@@ -18,8 +18,6 @@ export default defineConfig([
     '**/dist/**',
     '**/build/**',
     '**/coverage/**',
-    '**/.wxt/**',
-    '**/.output/**',
   ]),
   js.configs.recommended,
   tseslint.configs.recommended,

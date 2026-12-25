@@ -6,8 +6,6 @@ coverage/
 .env
 .env.*
 *.log
-.wxt/
-.output/
 *.tsbuildinfo
 
 # Copied from packages/sdk and the root by the bundle step, so that npm packs them.

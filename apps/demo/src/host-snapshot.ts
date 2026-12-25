@@ -24,7 +24,7 @@ export function toArea(
 
 /**
  * What an app writes that brings its own screenshots: `data-snapshot` names a picture of the
- * element, which must have neither padding nor border. Password fields inside the element are blacked out like in the extension.
+ * element, which must have neither padding nor border. Password fields inside the element are blacked out.
  */
 export function hostSnapshot(): CapturePlugin {
   return {

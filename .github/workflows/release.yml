@@ -1,5 +1,5 @@
-# Runs when a version tag (v1.2.3) is pushed: checks the code and the name of the extension zip,
-# publishes packages/pinmark to npm and creates the GitHub Release with the extension zip.
+# Runs when a version tag (v1.2.3) is pushed: checks the code, publishes packages/pinmark to npm
+# and creates the GitHub Release.
 #
 # npm matches this file name exactly (case-sensitive) against the trusted publisher of the package,
 # so do not rename it. No npm token is stored anywhere: npm exchanges the OIDC token of the `publish`
@@ -36,14 +36,13 @@ jobs:
           node-version: 24
           package-manager-cache: false
 
-      - name: Tag matches the package and the extension version
+      - name: Tag matches the package version
         env:
           TAG: ${{ github.ref_name }}
         run: |
           pkg="$(node -p "require('./packages/pinmark/package.json').version")"
-          ext="$(node -p "require('./apps/extension/package.json').version")"
-          if [ "$TAG" != "v$pkg" ] || [ "$TAG" != "v$ext" ]; then
-            echo "::error::Tag $TAG must be v plus the version in packages/pinmark/package.json ($pkg) and in apps/extension/package.json ($ext). Delete the tag, set both versions and tag again."
+          if [ "$TAG" != "v$pkg" ]; then
+            echo "::error::Tag $TAG must be v plus the version in packages/pinmark/package.json ($pkg). Delete the tag, set the version and tag again."
             exit 1
           fi
 
@@ -62,16 +61,6 @@ jobs:
       - run: pnpm lint
 
       - run: pnpm -r test
-
-      # The last job uploads this file. A name other than the one it looks for would fail the release
-      # after npm has the version, so the name is proven here, before `publish` can start. The last
-      # job builds the zip again from the same commit and takes it through the same script.
-      - name: The extension zip has the name that the release uploads
-        env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          pnpm release:extension
-          sh .github/scripts/extension-zip.sh "${TAG#v}"
 
   publish:
     needs: verify
@@ -158,21 +147,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-          package-manager-cache: false
-
-      - run: pnpm install --frozen-lockfile --ignore-scripts
-
-      - name: Build the extension zip
-        run: pnpm release:extension
-
       # Only this step receives the token. While the version is 0.x, or a pre-release such as
       # 1.2.0-beta.1, the release is marked as a pre-release.
-      # A second run does not fail: it puts the zip on the release that exists and keeps its notes.
+      # A second run does not fail: it keeps the release that exists.
       - name: Create the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -180,16 +157,14 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           version="${TAG#v}"
-          zip="$(sh .github/scripts/extension-zip.sh "$version")"
           sh .github/scripts/changelog-section.sh "$version" > "$RUNNER_TEMP/release-notes.md"
 
           if gh release view "$TAG" > /dev/null 2>&1; then
-            echo "::notice::The release $TAG exists; replacing its zip and keeping its notes."
-            gh release upload "$TAG" "$zip" --clobber
+            echo "::notice::The release $TAG exists; keeping it as it is."
             exit 0
           fi
 
-          set -- "$TAG" "$zip" --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/release-notes.md"
+          set -- "$TAG" --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/release-notes.md"
           case "$version" in
             0.* | *-*) set -- "$@" --prerelease ;;
           esac
