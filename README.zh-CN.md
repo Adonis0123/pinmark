@@ -46,7 +46,7 @@ if (photo && button) {
 
 不传 `onSend` 时，主按钮是**复制给 AI**：先复制同一份 Markdown，再让用户单独复制带编号的图，因为图文一起粘贴时，很多 AI 对话只会留下其中一样。要交给修图模型，可以换成另一个内置输出，它给出修图提示词和不带编号的原图：`annotate(photo, { outputs: { send: 'image-edit-prompt' } })`。
 
-不想用构建工具，可以用包里的单个文件 `dist/pinmark.global.js`。从 `node_modules/@adonis0123/pinmark/dist/` 把它拷到页面旁边，或从提供 npm 包的 CDN 加载，例如 `https://unpkg.com/@adonis0123/pinmark@0.1.0/dist/pinmark.global.js`。它是普通脚本，会定义全局变量 `Pinmark`：用 `<script src>` 加载，不能 `import`。页面要用 `http` 方式打开（例如 `npx serve`）。双击以 `file://` 打开时，浏览器不允许脚本读取图片，发出去的就只有文字。
+不想用构建工具，可以用包里的单个文件 `dist/pinmark.global.js`。从 `node_modules/@adonis0123/pinmark/dist/` 把它拷到页面旁边，或从提供 npm 包的 CDN 加载，例如 `https://unpkg.com/@adonis0123/pinmark@0.1.1/dist/pinmark.global.js`。它是普通脚本，会定义全局变量 `Pinmark`：用 `<script src>` 加载，不能 `import`。页面要用 `http` 方式打开（例如 `npx serve`）。双击以 `file://` 打开时，浏览器不允许脚本读取图片，发出去的就只有文字。
 
 ```html
 <img id="photo" src="photo.png" alt="" />

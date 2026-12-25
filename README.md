@@ -46,7 +46,7 @@ That is the whole integration: no plugins to assemble, and the package has no de
 
 Without `onSend` the main button reads **Copy for AI**: it copies the same Markdown, then offers the numbered picture as a second copy, because many chats keep only one of the two when both are pasted at once. For an image editing model there is another built-in output, a prompt with the original picture without numbers: `annotate(photo, { outputs: { send: 'image-edit-prompt' } })`.
 
-Without a build step, use the single file `dist/pinmark.global.js` of the package. Copy it next to your page from `node_modules/@adonis0123/pinmark/dist/`, or load it from a CDN that serves npm packages, such as `https://unpkg.com/@adonis0123/pinmark@0.1.0/dist/pinmark.global.js`. It is a plain script that defines the global `Pinmark`: load it with `<script src>`, not with `import`. Serve the page over `http` (for example `npx serve`). Opened by double click as a `file://` page, the browser does not let any script read the picture, so only the text would be sent.
+Without a build step, use the single file `dist/pinmark.global.js` of the package. Copy it next to your page from `node_modules/@adonis0123/pinmark/dist/`, or load it from a CDN that serves npm packages, such as `https://unpkg.com/@adonis0123/pinmark@0.1.1/dist/pinmark.global.js`. It is a plain script that defines the global `Pinmark`: load it with `<script src>`, not with `import`. Serve the page over `http` (for example `npx serve`). Opened by double click as a `file://` page, the browser does not let any script read the picture, so only the text would be sent.
 
 ```html
 <img id="photo" src="photo.png" alt="" />

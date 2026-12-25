@@ -3,7 +3,9 @@
 Changes that users of the npm package can notice. Versions follow
 [Semantic Versioning](https://semver.org/). Before 1.0, a minor version may change the API.
 
-## Unreleased
+## 0.1.1 - 2026-12-25
+
+The code of the npm package is the same as in 0.1.0; its README no longer points to the extension.
 
 ### Removed
 

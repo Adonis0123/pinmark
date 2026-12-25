@@ -27,7 +27,7 @@ if (photo && button) {
 
 Or without a build step, with the file `dist/pinmark.global.js` of the package. Copy it next to your
 page, or load it from a CDN that serves npm packages, such as
-`https://unpkg.com/@adonis0123/pinmark@0.1.0/dist/pinmark.global.js`. It is a plain script that defines
+`https://unpkg.com/@adonis0123/pinmark@0.1.1/dist/pinmark.global.js`. It is a plain script that defines
 the global `Pinmark`: load it with `<script src>`, not with `import`.
 
 ```html

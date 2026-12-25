@@ -1,6 +1,6 @@
 {
   "name": "@adonis0123/pinmark",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Point at a spot on an image, write what should change, and hand the numbered picture and its text to an AI chat or to your own app.",
   "keywords": [
     "annotation",
