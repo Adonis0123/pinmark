@@ -261,15 +261,24 @@ describe('redactText', () => {
     });
   });
 
-  it('stays fast on long hostile input', () => {
-    const start = performance.now();
-    for (const unit of ['a-', '/Users/a b ', '[a=', 'x@y.', '\\\\a', 'C:\\Users\\', 'https://', 'a.a', '?a=', '/', '#a', 'a+', 'a:b@', '//a', 'token=', 'a/']) {
-      const text = unit.repeat(20000);
-      redactText(text, rules);
-      redactSelector(text, rules);
-    }
-    expect(performance.now() - start).toBeLessThan(1500);
-  });
+  it('stays linear on long hostile input', () => {
+    const units = ['a-', '/Users/a b ', '[a=', 'x@y.', '\\\\a', 'C:\\Users\\', 'https://', 'a.a', '?a=', '/', '#a', 'a+', 'a:b@', '//a', 'token=', 'a/'];
+    const cost = (repeats: number) => {
+      const start = performance.now();
+      for (const unit of units) {
+        const text = unit.repeat(repeats);
+        redactText(text, rules);
+        redactSelector(text, rules);
+      }
+      return performance.now() - start;
+    };
+    // Two sizes are compared, not the clock: a shared CI machine is several times slower than a
+    // laptop, yet linear work still costs about 4 times as much for 4 times the input, where
+    // quadratic work costs 16 times. The best of a few runs leaves out pauses of the machine.
+    const best = (repeats: number) => Math.min(...Array.from({ length: 5 }, () => cost(repeats)));
+    cost(2500);
+    expect(best(10000) / best(2500)).toBeLessThan(8);
+  }, 30_000);
 });
 
 describe('redactData', () => {
