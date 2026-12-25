@@ -63,7 +63,7 @@ Options, what `onSend` receives, switching built-in plugins off and writing your
 
 ## Use it on any web page (Chrome extension)
 
-The extension is a pre-release. It is not on the Chrome Web Store: you download a zip file and load it yourself, and it does not update on its own.
+The extension is a pre-release. It is not on the Chrome Web Store: you download a zip file and load it yourself, and it does not update on its own. The 0.1.0 zip is checked by automated tests only: it has not yet been tried by hand in a real Chrome, so expect rough edges and please report what you hit.
 
 1. Download `pinmark-extension-0.1.0.zip` from the [Releases page](https://github.com/Adonis0123/pinmark/releases) and unzip it into a folder of its own.
 2. Open `chrome://extensions`, switch on **Developer mode**, click **Load unpacked** and pick that folder (the one that holds `manifest.json`).
@@ -79,7 +79,7 @@ For a newer version, download its zip, replace the folder and press the reload b
 
 ## What leaves your machine
 
-Nothing, unless you send it. Before anything is copied or sent you see exactly what leaves. Areas you black out are removed from every exported picture, and in the extension password fields are blacked out for you. Annotations stay in memory unless you switch history on.
+Nothing, unless you send it. Before anything is copied or sent you see exactly what leaves. Areas you black out are removed from every exported picture, and in the extension password fields are blacked out for you. Annotations stay in memory. Only the SDK can keep a history, and only if you switch it on.
 
 ## Run it from source
 

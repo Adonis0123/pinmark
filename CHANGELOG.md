@@ -33,3 +33,4 @@ First release.
 - Copies the text and the numbered picture for an AI chat. Password fields are blacked out.
 - A practice page opens after installing.
 - Not on the Chrome Web Store, and it does not update on its own.
+- Checked by automated tests only: this zip has not yet been tried by hand in a real Chrome.
