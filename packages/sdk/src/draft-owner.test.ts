@@ -2,7 +2,7 @@ import type { AnnotationFrame, AnnotationSession, ImageCompositor, StoragePlugin
 import { createMemoryStorage } from '@ua/plugins-builtin';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { addPin, button, layers, root } from '../test/layer.js';
-import { setLocks } from '../test/locks.js';
+import { fakeLocks, setLocks } from '../test/locks.js';
 import type { Annotator, CustomAnnotatorOptions } from './custom.js';
 import { createAnnotator } from './custom.js';
 
@@ -127,10 +127,14 @@ async function send(): Promise<void> {
 const textOf = async ({ frames: [frame] }: AnnotationSession) =>
   frame!.asset.kind === 'blob' ? frame!.asset.blob.text() : '';
 
-afterEach(async () => {
-  vi.useRealTimers();
+async function cleanupOpened(): Promise<void> {
   await Promise.all(opened.splice(0).map((annotator) => annotator.destroy()));
   document.body.replaceChildren();
+}
+
+afterEach(async () => {
+  vi.useRealTimers();
+  await cleanupOpened();
 });
 
 describe('two annotators on the same picture', () => {
@@ -186,35 +190,39 @@ describe('two annotators on the same picture', () => {
     await vi.waitFor(() => expect(layers()).toHaveLength(1));
   });
 
-  it.each(['sent', 'discarded'] as const)('a draft that was %s stays gone, whatever still ran', async (how) => {
-    const db = database();
-    const onSend = vi.fn();
-    const a = tab(db.plugin, { onSend, confirmClose: true });
-    await a.open(null);
-    addPin();
-    db.hold();
-    // The autosave that is under way when the user decides.
-    await vi.waitFor(() => expect(db.plugin.saveDraft).toHaveBeenCalled(), 3000);
-    if (how === 'sent') await send();
-    else {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
-      await vi.waitFor(() => expect(button('Discard')!.hidden).toBe(false));
-      button('Discard')!.click();
+  it('a draft that was sent or discarded stays gone, whatever still ran', async () => {
+    for (const how of ['sent', 'discarded'] as const) {
+      setLocks(fakeLocks());
+      const db = database();
+      const onSend = vi.fn();
+      const a = tab(db.plugin, { onSend, confirmClose: true });
+      await a.open(null);
+      addPin();
+      db.hold();
+      // The autosave that is under way when the user decides.
+      await vi.waitFor(() => expect(db.plugin.saveDraft).toHaveBeenCalled(), 3000);
+      if (how === 'sent') await send();
+      else {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+        await vi.waitFor(() => expect(button('Discard')!.hidden).toBe(false));
+        button('Discard')!.click();
+      }
+      await flush();
+      const closed = a.close();
+      const b = tab(db.plugin);
+      await b.open(null);
+      expect(pins(), how).toBe(0);
+      addPin();
+      void b.close();
+      db.release();
+      await closed;
+      await flush();
+      expect(db.drafts.size, how).toBe(0);
+      const c = tab(db.plugin);
+      await c.open(null);
+      expect([pins(), notice()], how).toEqual([0, '']);
+      await cleanupOpened();
     }
-    await flush();
-    const closed = a.close();
-    const b = tab(db.plugin);
-    await b.open(null);
-    expect(pins()).toBe(0);
-    addPin();
-    void b.close();
-    db.release();
-    await closed;
-    await flush();
-    expect(db.drafts.size).toBe(0);
-    const c = tab(db.plugin);
-    await c.open(null);
-    expect([pins(), notice()]).toEqual([0, '']);
   });
 
   it('keeps the draft taken for as long as a write hangs, although the host has given up', async () => {
@@ -262,26 +270,30 @@ describe('two annotators on the same picture', () => {
 });
 
 describe('a page without Web Locks', () => {
-  it.each([
-    ['missing', () => setLocks(undefined)],
-    ['refused', () => setLocks({ held: new Set(), request: () => { throw new DOMException('no', 'SecurityError'); } })],
-  ])('neither reads nor writes, and says so: %s', async (_name, prepare) => {
-    prepare();
-    const db = database();
-    const onSend = vi.fn();
-    const a = tab(db.plugin, { onSend });
-    await a.open(null);
-    expect(notice()).toContain('cannot save annotations');
-    addPin();
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
-    await vi.waitFor(() => expect(button('Discard')!.hidden).toBe(false));
-    button('Keep')!.click();
-    await send();
-    await vi.waitFor(() => expect(layers()).toHaveLength(0), 3000);
-    await a.destroy();
-    expect(onSend).toHaveBeenCalledTimes(1);
-    for (const method of ['saveDraft', 'loadDraft', 'clearDraft', 'pushHistory'] as const) {
-      expect(db.plugin[method]).not.toHaveBeenCalled();
+  it('neither reads nor writes, and says so when Web Locks are missing or refused', async () => {
+    const cases: Array<[string, () => void]> = [
+      ['missing', () => setLocks(undefined)],
+      ['refused', () => setLocks({ held: new Set(), request: () => { throw new DOMException('no', 'SecurityError'); } })],
+    ];
+    for (const [name, prepare] of cases) {
+      prepare();
+      const db = database();
+      const onSend = vi.fn();
+      const a = tab(db.plugin, { onSend });
+      await a.open(null);
+      expect(notice(), name).toContain('cannot save annotations');
+      addPin();
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      await vi.waitFor(() => expect(button('Discard')!.hidden).toBe(false));
+      button('Keep')!.click();
+      await send();
+      await vi.waitFor(() => expect(layers()).toHaveLength(0), 3000);
+      await a.destroy();
+      expect(onSend, name).toHaveBeenCalledTimes(1);
+      for (const method of ['saveDraft', 'loadDraft', 'clearDraft', 'pushHistory'] as const) {
+        expect(db.plugin[method], `${name}:${method}`).not.toHaveBeenCalled();
+      }
+      await cleanupOpened();
     }
   });
 
@@ -340,12 +352,12 @@ describe('one annotator, again and again', () => {
     }
   });
 
-  it('opens another picture at once, and destroy() lets the first one finish', async () => {
-    const db = database();
-    const a = tab(db.plugin);
+  it('opens another picture at once, deduplicates close/destroy promises, and finishes the last write', async () => {
+    const db1 = database();
+    const a = tab(db1.plugin);
     await a.open('https://a.example/1.png');
     addPin();
-    db.hold();
+    db1.hold();
     const closed = a.close();
     await a.open('https://a.example/2.png');
     const ended = vi.fn();
@@ -353,33 +365,32 @@ describe('one annotator, again and again', () => {
     void destroyed.then(ended);
     await flush();
     expect(ended).not.toHaveBeenCalled();
-    expect(db.signals.map(({ aborted }) => aborted)).toEqual([false]);
-    db.release();
+    expect(db1.signals.map(({ aborted }) => aborted)).toEqual([false]);
+    db1.release();
     await Promise.all([closed, destroyed]);
-    expect(db.signals.map(({ aborted }) => aborted)).toEqual([false]);
-    expect([...db.drafts.keys()]).toEqual(['media:https://a.example/1.png']);
-  });
+    expect(db1.signals.map(({ aborted }) => aborted)).toEqual([false]);
+    expect([...db1.drafts.keys()]).toEqual(['media:https://a.example/1.png']);
+    await cleanupOpened();
 
-  it('gives every caller of close() and of destroy() the same promise, over the last write', async () => {
-    const db = database();
-    const a = tab(db.plugin);
-    await a.open(null);
+    const db2 = database();
+    const b = tab(db2.plugin);
+    await b.open(null);
     addPin();
-    db.hold();
-    const ends = [a.close(), a.close(), a.destroy(), a.destroy()];
+    db2.hold();
+    const ends = [b.close(), b.close(), b.destroy(), b.destroy()];
     expect(ends[0]).toBe(ends[1]);
     expect(ends[2]).toBe(ends[3]);
     const through = vi.fn();
     ends.forEach((end) => void end.then(through));
     await flush();
     expect(through).not.toHaveBeenCalled();
-    db.release();
+    db2.release();
     await Promise.all(ends);
-    expect(db.plugin.saveDraft).toHaveBeenCalledTimes(1);
-    expect(db.drafts.size).toBe(1);
+    expect(db2.plugin.saveDraft).toHaveBeenCalledTimes(1);
+    expect(db2.drafts.size).toBe(1);
   });
 
-  it('a layer that reports late does not take the next picture away', async () => {
+  it('ignores a late layer close for the next picture and writes under its own scopeKey only', async () => {
     const db = database();
     const onClose = vi.fn();
     const a = tab(db.plugin, { onClose });
@@ -397,20 +408,19 @@ describe('one annotator, again and again', () => {
     addPin();
     await a.close();
     expect(db.drafts.size).toBe(2);
-  });
+    await cleanupOpened();
 
-  it('writes under its own key only, whatever the store hands out', async () => {
-    const db = database();
-    const a = tab(db.plugin, { scopeKey: 'mine' });
-    await a.open(null);
+    const db2 = database();
+    const b = tab(db2.plugin, { scopeKey: 'mine' });
+    await b.open(null);
     addPin();
-    await a.close();
-    db.drafts.set('mine', { ...db.drafts.get('mine')!, scopeKey: 'theirs' });
-    await a.open(null);
+    await b.close();
+    db2.drafts.set('mine', { ...db2.drafts.get('mine')!, scopeKey: 'theirs' });
+    await b.open(null);
     expect(pins()).toBe(1);
     addPin();
-    await a.close();
-    expect([...db.drafts.keys()]).toEqual(['mine']);
+    await b.close();
+    expect([...db2.drafts.keys()]).toEqual(['mine']);
   });
 });
 

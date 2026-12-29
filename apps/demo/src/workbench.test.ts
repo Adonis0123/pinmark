@@ -76,32 +76,30 @@ afterEach(() => {
 });
 
 describe('the five states', () => {
-  it('entry: a labelled drop zone that names all three ways', () => {
+  it('entry, empty content, and normal paste flow', async () => {
     expect(state()).toBe('empty');
     const text = $('.bench-zone')!.textContent;
     for (const way of ['粘贴', '拖进来', '选择']) expect(text).toContain(way);
     const click = vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => undefined);
     $('.bench-zone')!.click();
     expect(click).toHaveBeenCalledTimes(1);
-  });
+    click.mockRestore();
 
-  it('normal: a pasted image goes straight into annotating', async () => {
-    const file = image();
-    expect(paste([file]).defaultPrevented).toBe(true);
-    await flush();
-    expect(state()).toBe('ready');
-    expect(annotate).toHaveBeenCalledTimes(1);
-    expect(annotate.mock.calls[0]![0]).toBe(file);
-    expect($('.bench-question')).toBeNull();
-  });
-
-  it('empty content: says that the clipboard holds no image', () => {
     // Nothing is taken from the page, which may still want the text.
     expect(paste([], { text: 'words' }).defaultPrevented).toBe(false);
     expect(paste([new File(['x'], 'a.txt', { type: 'text/plain' })]).defaultPrevented).toBe(false);
     expect(problem()).toContain('剪贴板里没有图片');
     expect(state()).toBe('empty');
     expect(annotate).not.toHaveBeenCalled();
+
+    const file = image();
+    expect(paste([file]).defaultPrevented).toBe(true);
+    await flush();
+    expect(state()).toBe('ready');
+    expect(problem()).toBeNull();
+    expect(annotate).toHaveBeenCalledTimes(1);
+    expect(annotate.mock.calls[0]![0]).toBe(file);
+    expect($('.bench-question')).toBeNull();
   });
 
   it('error: broken and oversized images leave the picture before them alone', async () => {

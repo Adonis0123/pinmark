@@ -52,28 +52,14 @@ const issuesOf = (value: unknown, options?: Parameters<typeof validateSession>[1
 };
 
 describe('percent assertions', () => {
-  it.each([
-    [0, 0],
-    [100, 100],
-    [33.333333, 0.1 + 0.2],
-  ])('accepts point %s,%s', (x, y) => {
-    expect(() => assertPointPct({ x, y })).not.toThrow();
-  });
-
-  it.each([-0.1, 100.1, NaN, Infinity, -Infinity, '5', null, undefined])(
-    'rejects coordinate %s',
-    (bad) => {
-      expect(() => assertPointPct({ x: bad, y: 1 })).toThrow(ValidationError);
-      expect(() => assertPointPct({ x: 1, y: bad })).toThrow(ValidationError);
-      for (const key of ['x', 'y', 'w', 'h']) {
-        expect(() => assertBBoxPct({ x: 1, y: 1, w: 1, h: 1, [key]: bad })).toThrow(
-          ValidationError,
-        );
-      }
-    },
-  );
-
-  it('accepts sums of exactly 100 and float noise just above it', () => {
+  it('accepts valid points and bbox sums within float tolerance', () => {
+    for (const [x, y] of [
+      [0, 0],
+      [100, 100],
+      [33.333333, 0.1 + 0.2],
+    ] as const) {
+      expect(() => assertPointPct({ x, y }), `${x},${y}`).not.toThrow();
+    }
     expect(() => assertBBoxPct({ x: 40, y: 25, w: 60, h: 75 })).not.toThrow();
     expect(() => assertBBoxPct({ x: 33.3, y: 0, w: 66.7, h: 1 })).not.toThrow();
     const w = 100 - 14.2 + 2e-14;
@@ -81,20 +67,28 @@ describe('percent assertions', () => {
     expect(() => assertBBoxPct({ x: 14.2, y: 0, w, h: 1 })).not.toThrow();
   });
 
-  it('rejects sums above the tolerance', () => {
+  it('rejects invalid coordinates and bbox sums above tolerance', () => {
+    for (const bad of [-0.1, 100.1, NaN, Infinity, -Infinity, '5', null, undefined]) {
+      const label = String(bad);
+      expect(() => assertPointPct({ x: bad, y: 1 }), `x=${label}`).toThrow(ValidationError);
+      expect(() => assertPointPct({ x: 1, y: bad }), `y=${label}`).toThrow(ValidationError);
+      for (const key of ['x', 'y', 'w', 'h']) {
+        expect(
+          () => assertBBoxPct({ x: 1, y: 1, w: 1, h: 1, [key]: bad }),
+          `${key}=${label}`,
+        ).toThrow(ValidationError);
+      }
+    }
     expect(() => assertBBoxPct({ x: 40, y: 0, w: 60.00001, h: 1 })).toThrow(/x \+ w/);
     expect(() => assertBBoxPct({ x: 0, y: 40, w: 1, h: 61 })).toThrow(/y \+ h/);
   });
 });
 
 describe('validateSession', () => {
-  it('returns the same object when valid, also without items', () => {
+  it('returns valid sessions unchanged, allows empty items, and migrates missing assets', () => {
     const value = session();
     expect(validateSession(value)).toBe(value);
     expect(issuesOf({ ...session(), items: [] })).toEqual([]);
-  });
-
-  it('gives sessions stored before assets existed an empty registry', () => {
     const { assets: _missing, ...old } = session();
     expect(validateSession(old)).toEqual({ ...old, assets: {} });
   });
@@ -167,12 +161,9 @@ describe('EnvContext', () => {
     title: 't',
   };
 
-  it('accepts a full record with optional zoom', () => {
+  it('accepts full records with optional zoom and rejects missing or invalid fields', () => {
     expect(parseEnvContext({ ...env, pageZoom: 1.1 })).toMatchObject({ pageZoom: 1.1 });
     expect(isEnvContext(env)).toBe(true);
-  });
-
-  it('rejects missing or invalid fields', () => {
     expect(isEnvContext({ ...env, dpr: 0 })).toBe(false);
     expect(isEnvContext({ ...env, viewport: { w: NaN, h: 1 } })).toBe(false);
     expect(isEnvContext({ ...env, title: undefined })).toBe(false);
@@ -182,7 +173,7 @@ describe('EnvContext', () => {
 describe('isSameCaptureOwnership', () => {
   const base = { captureId: 'c', windowId: 1, tabId: 2, documentId: 'd', switchCount: 3 };
 
-  it('matches only when every field is equal', () => {
+  it('matches only complete records where every field is equal', () => {
     expect(isSameCaptureOwnership(base, { ...base })).toBe(true);
     for (const change of [
       { captureId: 'x' },
@@ -193,9 +184,6 @@ describe('isSameCaptureOwnership', () => {
     ]) {
       expect(isSameCaptureOwnership(base, { ...base, ...change })).toBe(false);
     }
-  });
-
-  it('never matches incomplete records', () => {
     const partial = { ...base, documentId: undefined as unknown as string };
     expect(isSameCaptureOwnership(partial, partial)).toBe(false);
   });

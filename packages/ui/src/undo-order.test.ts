@@ -3,7 +3,7 @@ import { createUndoOrder } from './undo-order.js';
 
 const step = () => ({ undo: vi.fn(), redo: vi.fn() });
 
-it('takes text and other changes back in the order they happened, and repeats them', () => {
+it('orders text and custom undo/redo steps, handles returning to prior text, and clears redo on new change', () => {
   const order = createUndoOrder();
   const image = step();
   order.typed('insertText', '', 'a');
@@ -25,20 +25,27 @@ it('takes text and other changes back in the order they happened, and repeats th
   expect(order.next('redo')).toBe('text');
   order.travelled('redo', 'ab');
   expect(order.next('redo')).toBe('empty');
-});
 
-it('is not misled by text that comes back to what it was', () => {
-  const order = createUndoOrder();
-  const image = step();
-  order.add(image);
-  order.typed('insertText', '', 'x');
-  order.typed('deleteContentBackward', 'x', '');
-  expect(order.next('undo')).toBe('text');
-  order.travelled('undo', 'x');
-  expect(order.next('undo')).toBe('text');
-  expect(image.undo).not.toHaveBeenCalled();
-  order.travelled('undo', '');
-  expect(order.next('undo')).toBe('done');
+  // Text returning to its previous value still unwinds text steps before the custom step.
+  const sameText = createUndoOrder();
+  const img2 = step();
+  sameText.add(img2);
+  sameText.typed('insertText', '', 'x');
+  sameText.typed('deleteContentBackward', 'x', '');
+  expect(sameText.next('undo')).toBe('text');
+  sameText.travelled('undo', 'x');
+  expect(sameText.next('undo')).toBe('text');
+  expect(img2.undo).not.toHaveBeenCalled();
+  sameText.travelled('undo', '');
+  expect(sameText.next('undo')).toBe('done');
+
+  // A new change forgets previously undone redo steps.
+  const clearRedo = createUndoOrder();
+  clearRedo.typed('insertText', '', 'a');
+  clearRedo.next('undo');
+  clearRedo.travelled('undo', '');
+  clearRedo.add(step());
+  expect(clearRedo.next('redo')).toBe('empty');
 });
 
 it('stays with the text while the browser takes typing back in pieces', () => {
@@ -63,13 +70,4 @@ it('goes on when the browser has lost a step, and passes over steps without effe
   // No answer from the browser: the text stayed as it was.
   expect(order.next('undo')).toBe('done');
   expect(image.undo).toHaveBeenCalledTimes(1);
-});
-
-it('forgets what was taken back once something new happens', () => {
-  const order = createUndoOrder();
-  order.typed('insertText', '', 'a');
-  order.next('undo');
-  order.travelled('undo', '');
-  order.add(step());
-  expect(order.next('redo')).toBe('empty');
 });

@@ -1,7 +1,8 @@
 export * from './ports.js';
 export * from './config-schema.js';
-export type { PluginMeta } from './meta.js';
+export type { OtherPluginMeta, OutputPluginMeta, PluginMeta } from './meta.js';
 export * from './registry.js';
+export type { ConfigurableSdkPluginId } from './registry.js';
 export { findMagneticTarget } from '@ua/browser';
 export type { FindMagneticTargetOptions, MagneticTarget, SnapdomFn } from '@ua/browser';
 export { createBrowserSetup, createDomHitPort } from './browser-setup.js';

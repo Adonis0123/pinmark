@@ -1,6 +1,7 @@
 import type { AnnotatorPlugin, OutputPlugin } from '@ua/core';
 import { createPluginHost, createSession } from '@ua/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { monitorCrossOriginHelpers } from './acceptance.js';
 import { controls, withDemoControls } from './demo-controls.js';
 import { hostSnapshot, toArea } from './host-snapshot.js';
 
@@ -38,18 +39,17 @@ async function run(show = vi.fn()) {
 }
 
 describe('demo controls', () => {
-  it('shows what the real plugin delivered', async () => {
+  it('forwards real plugin deliveries and refuses delivery without invoking the plugin when failDelivery is on', async () => {
     const { result, show } = await run();
     expect(await result).toBe('receipt');
     expect(show).toHaveBeenCalledWith('Out', { kind: 'text', text: 'hello' });
-  });
 
-  it('simulates a refused delivery without calling the plugin', async () => {
+    deliver.mockClear();
     controls.failDelivery = true;
-    const { result, show } = await run();
-    await expect(result).rejects.toThrow('failed to deliver');
+    const refused = await run();
+    await expect(refused.result).rejects.toThrow('failed to deliver');
     expect(deliver).not.toHaveBeenCalled();
-    expect(show).not.toHaveBeenCalled();
+    expect(refused.show).not.toHaveBeenCalled();
   });
 
   it('delays the end, not the start, of a slow delivery', async () => {
@@ -108,5 +108,44 @@ describe('host snapshot', () => {
     ]);
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+});
+
+describe('acceptance cross-origin helpers', () => {
+  it('stays quiet when ports 4331/4332 answer and shows actionable inline/console hints when unreachable', async () => {
+    const renderSections = () => {
+      document.body.innerHTML =
+        '<section id="no-cors"><img id="foreign" src="http://localhost:4331/room.png"></section>' +
+        '<section id="iframe"><div class="embed"></div></section>';
+    };
+
+    renderSections();
+    const okWarn = vi.fn();
+    const okFetch = vi.fn<typeof fetch>(async () => new Response(null, { status: 200 }));
+    await monitorCrossOriginHelpers({ document, fetchFn: okFetch, warn: okWarn }).ready;
+    expect(okFetch).toHaveBeenCalledTimes(2);
+    expect(okWarn).not.toHaveBeenCalled();
+    expect(document.querySelectorAll('[data-origins-hint]')).toHaveLength(0);
+
+    renderSections();
+    const failWarn = vi.fn();
+    const failFetch = vi.fn<typeof fetch>(async () => {
+      throw new TypeError('Failed to fetch');
+    });
+    const monitor = monitorCrossOriginHelpers({ document, fetchFn: failFetch, warn: failWarn });
+    document.querySelector('#foreign')!.dispatchEvent(new Event('error'));
+    await monitor.ready;
+
+    expect(failWarn).toHaveBeenCalledTimes(1);
+    expect(String(failWarn.mock.calls[0]![0])).toContain('pnpm --filter @ua/demo origins');
+    expect(String(failWarn.mock.calls[0]![0])).toContain('pnpm dev:acceptance');
+    const hints = [...document.querySelectorAll<HTMLElement>('[data-origins-hint]')];
+    expect(hints.map((el) => el.dataset.originsHint)).toEqual(['4331', '4332']);
+    for (const hint of hints) {
+      expect(hint.dataset.tone).toBe('error');
+      expect(hint.textContent).toContain('pnpm --filter @ua/demo origins');
+      expect(hint.textContent).toContain('pnpm dev:acceptance');
+    }
+    document.body.replaceChildren();
   });
 });

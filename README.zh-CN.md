@@ -130,14 +130,14 @@ pnpm test    # 先构建，再跑全部测试
 pnpm lint
 ```
 
-如何参与和如何发版见 [CONTRIBUTING.md](CONTRIBUTING.md)，各版本的变化见 [CHANGELOG.md](CHANGELOG.md)。
+各版本的变化见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 它是怎么搭起来的
 
 `packages/` 下有五个包放源码，第六个把它们打包发到 npm。
 
-- `packages/core` 负责会话模型、几何计算（含 SVG 与 Canvas 共用的二次贝塞尔箭头与直接操作数学）、脱敏、32 KB 提示词预算、JSON 格式化和插件调度。它不碰 DOM，也没有依赖，两条都由 ESLint 检查。见 [packages/core/README.md](packages/core/README.md)。
-- `packages/browser` 负责需要页面才能做的事：DOM 命中与箭头双端元素解析、磁吸目标查找、敏感字段识别、Canvas 2D 图片合成、`getDisplayMedia` 与注入式 `snapdom` 视口截屏、控制台与失败请求诊断采集，以及 IndexedDB 存储。见 [packages/browser/README.md](packages/browser/README.md)（英文）。
+- `packages/core` 负责会话模型、几何计算（含 SVG 与 Canvas 共用的二次贝塞尔箭头与直接操作数学）、脱敏、32 KB 提示词预算、JSON 格式化和插件调度。它不碰 DOM，也没有依赖，两条都由 ESLint 检查。
+- `packages/browser` 负责需要页面才能做的事：DOM 命中与箭头双端元素解析、磁吸目标查找、敏感字段识别、Canvas 2D 图片合成、`getDisplayMedia` 与注入式 `snapdom` 视口截屏、控制台与失败请求诊断采集，以及 IndexedDB 存储。
 - `packages/ui` 负责用户看到的标注层：画布、箭头与直接操作、工具栏、重新截屏条、磁吸悬停高亮、开发信息面板、CSS 变量主题、批注输入框和发送预览，都放在 shadow root 里。
 - `packages/plugins-builtin` 负责 13 个可开关的内置插件（`capture`、`enricher`、`storage`、`output`）。绝大多数可以单独开关。
 - `packages/sdk` 负责可嵌入的入口：`annotate`、`createAnnotator`、`setTheme` 和默认的一组插件。`packages/pinmark` 自己没有源码，只把上面这些打包成 `@adonis0123/pinmark`。

@@ -1,10 +1,9 @@
 import type { EnricherPlugin, EnvContext } from '@ua/core';
 import { ENV_CONTEXT_PLUGIN_ID, isEnvContext, redactData } from '@ua/core';
 import { EMPTY_SCHEMA } from './config-schema.js';
-import type { PluginMeta } from './meta.js';
-import { pluginBase } from './meta.js';
+import { definePluginMeta, pluginBase } from './meta.js';
 
-export const envContextMeta: PluginMeta = {
+export const envContextMeta = definePluginMeta({
   // Core files extras under the plugin id and reads the environment from exactly this key.
   id: ENV_CONTEXT_PLUGIN_ID,
   kind: 'enricher',
@@ -15,7 +14,7 @@ export const envContextMeta: PluginMeta = {
   defaultEnabled: true,
   status: 'ready',
   configSchema: EMPTY_SCHEMA,
-};
+});
 
 /** Not in lib.dom: Chromium only. */
 type UserAgentData = {
@@ -123,7 +122,7 @@ export function collectEnvContext(
 
 export function createEnvContextEnricher(
   options: { collect?: () => EnvContext | undefined } = {},
-): EnricherPlugin {
+): EnricherPlugin & { readonly id: 'env-context' } {
   const collect = options.collect ?? (() => collectEnvContext());
   return {
     ...pluginBase(envContextMeta),

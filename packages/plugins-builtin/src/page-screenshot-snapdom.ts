@@ -3,8 +3,7 @@ import { captureSnapdomViewport, measureViewport, prepareDomSnapshot } from '@ua
 import type { AnnotationFrame, CapturePlugin, CaptureResult, Rect, SurfaceMeta } from '@ua/core';
 import { defaultIdGen } from '@ua/core';
 import { EMPTY_SCHEMA } from './config-schema.js';
-import type { PluginMeta } from './meta.js';
-import { named, pluginBase } from './meta.js';
+import { definePluginMeta, named, pluginBase } from './meta.js';
 import {
   buildPageFrame,
   createPageDomResolver,
@@ -15,7 +14,7 @@ import {
 import type { BuiltinPorts } from './ports.js';
 import { isPageTarget } from './ports.js';
 
-export const pageScreenshotSnapdomMeta = {
+export const pageScreenshotSnapdomMeta = definePluginMeta({
   id: 'page-screenshot-snapdom',
   kind: 'capture',
   ...named(
@@ -30,7 +29,7 @@ export const pageScreenshotSnapdomMeta = {
   defaultEnabled: false,
   status: 'ready',
   configSchema: EMPTY_SCHEMA,
-} satisfies PluginMeta;
+});
 
 export type SnapdomPluginOptions = Pick<BuiltinPorts, 'hideOverlay'> & {
   snapdom: SnapdomFn;
@@ -90,7 +89,9 @@ function buildLivePlaceholderFrame(
   };
 }
 
-export function createSnapdomCapture(options: SnapdomPluginOptions): CapturePlugin {
+export function createSnapdomCapture(
+  options: SnapdomPluginOptions,
+): CapturePlugin & { readonly id: 'page-screenshot-snapdom' } {
   return {
     ...pluginBase(pageScreenshotSnapdomMeta),
     kind: 'capture',

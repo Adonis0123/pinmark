@@ -1,10 +1,11 @@
 import type { SessionDeps } from './deps.js';
 import { defaultIdGen } from './deps.js';
-import { HiddenPictureError, ValidationError } from './errors.js';
+import { assertNever, HiddenPictureError, ValidationError } from './errors.js';
 import { readImageMime } from './image-header.js';
 import type {
   AnnotationItem,
   AnnotationSession,
+  ImageAsset,
   OutputAttachment,
   SessionAsset,
 } from './types.js';
@@ -103,6 +104,17 @@ async function isSameContent(a: Blob, b: Blob): Promise<boolean> {
   return true;
 }
 
+function frameBlobs(asset: ImageAsset): Blob[] {
+  switch (asset.kind) {
+    case 'blob':
+      return [asset.blob];
+    case 'url':
+      return [];
+    default:
+      return assertNever(asset);
+  }
+}
+
 /**
  * `origin` says where an asset came from, but a session read from storage can claim anything. So
  * the assets are compared with every picture of the page in the session: frames and crops. A match
@@ -114,7 +126,7 @@ export async function assertNoHiddenPicture(
 ): Promise<void> {
   if (session.frames.every(({ redactionMasks }) => redactionMasks.length === 0)) return;
   const pictures = [
-    ...session.frames.flatMap(({ asset }) => (asset.kind === 'blob' ? [asset.blob] : [])),
+    ...session.frames.flatMap(({ asset }) => frameBlobs(asset)),
     ...session.items.flatMap(({ enrichment }) => enrichment.cropAsset?.blob ?? []),
   ];
   for (const { id, blob } of assets) {

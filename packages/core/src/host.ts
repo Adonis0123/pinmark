@@ -9,6 +9,7 @@ import {
 import type { SessionDeps } from './deps.js';
 import type { StorageOperation } from './errors.js';
 import {
+  assertNever,
   CaptureError,
   OutputError,
   PluginError,
@@ -34,8 +35,10 @@ import type {
   AnnotatorPlugin,
   CapturePlugin,
   CaptureResult,
+  CaptureSource,
   EnricherPlugin,
   HostKind,
+  ImageAsset,
   ImageCompositor,
   OutputAttachment,
   OutputHelpers,
@@ -44,6 +47,7 @@ import type {
   OutputPlugin,
   PluginCapability,
   StoragePlugin,
+  SurfaceMeta,
 } from './types.js';
 import {
   assertAttachments,
@@ -204,22 +208,38 @@ function withoutSecrets(address: string): string {
   return protocol === 'http:' || protocol === 'https:' ? origin + pathname : 'about:blank';
 }
 
+function storableSurface(surface: SurfaceMeta): SurfaceMeta {
+  switch (surface.kind) {
+    case 'viewport':
+      return { ...surface, pageUrl: withoutSecrets(surface.pageUrl) };
+    case 'media':
+      return {
+        ...surface,
+        ...(surface.srcUrl !== undefined && { srcUrl: withoutSecrets(surface.srcUrl) }),
+      };
+    default:
+      return assertNever(surface);
+  }
+}
+
+function storableAsset(asset: ImageAsset): ImageAsset {
+  switch (asset.kind) {
+    case 'url':
+      return { ...asset, url: withoutSecrets(asset.url) };
+    case 'blob':
+      return asset;
+    default:
+      return assertNever(asset);
+  }
+}
+
 /** Every address that core knows of, as it may be stored. */
 function withStorableAddresses(session: AnnotationSession): AnnotationSession {
-  const frames = session.frames.map((frame): AnnotationFrame => {
-    const { surface, asset } = frame;
-    return {
-      ...frame,
-      surface:
-        surface.kind === 'viewport'
-          ? { ...surface, pageUrl: withoutSecrets(surface.pageUrl) }
-          : {
-              ...surface,
-              ...(surface.srcUrl !== undefined && { srcUrl: withoutSecrets(surface.srcUrl) }),
-            },
-      asset: asset.kind === 'url' ? { ...asset, url: withoutSecrets(asset.url) } : asset,
-    };
-  });
+  const frames = session.frames.map((frame): AnnotationFrame => ({
+    ...frame,
+    surface: storableSurface(frame.surface),
+    asset: storableAsset(frame.asset),
+  }));
   const items = session.items.map((item): AnnotationItem => {
     const { extras } = item.enrichment;
     const page = extras?.[ENV_CONTEXT_PLUGIN_ID];
@@ -255,20 +275,27 @@ function withoutPageFacts(session: Readonly<AnnotationSession>): Readonly<Annota
   if (session.frames.every(({ surface }) => surface.kind !== 'viewport')) return { ...session, items };
   const frames = session.frames.map((frame): AnnotationFrame => {
     const { surface } = frame;
-    if (surface.kind !== 'viewport') return frame;
-    const { bitmapW, bitmapH } = surface.geometry;
-    return {
-      ...frame,
-      surface: {
-        kind: 'viewport',
-        pageUrl: 'about:blank',
-        pageTitle: '',
-        geometry: { bitmapW, bitmapH, cssRect: { x: 0, y: 0, w: bitmapW, h: bitmapH } },
-        dpr: 1,
-        scrollX: 0,
-        scrollY: 0,
-      },
-    };
+    switch (surface.kind) {
+      case 'media':
+        return frame;
+      case 'viewport': {
+        const { bitmapW, bitmapH } = surface.geometry;
+        return {
+          ...frame,
+          surface: {
+            kind: 'viewport',
+            pageUrl: 'about:blank',
+            pageTitle: '',
+            geometry: { bitmapW, bitmapH, cssRect: { x: 0, y: 0, w: bitmapW, h: bitmapH } },
+            dpr: 1,
+            scrollX: 0,
+            scrollY: 0,
+          },
+        };
+      }
+      default:
+        return assertNever(surface);
+    }
   });
   return { ...session, scopeKey: `session:${session.id}`, frames, items };
 }
@@ -567,14 +594,24 @@ export function createPluginHost(options: PluginHostOptions): PluginHost {
     const burned: AnnotationFrame[] = [];
     for (const frame of session.frames) {
       const { asset, redactionMasks: masks } = frame;
-      if (masks.length > 0) masked.add(frame.id);
-      if (masks.length === 0 || asset.kind === 'url') {
+      if (masks.length === 0) {
         burned.push(frame);
         continue;
       }
-      if (!compositor) throw new RedactionError('Cannot store a masked image without a compositor');
-      const blob = await compositor.redact({ asset, masks, signal });
-      burned.push({ ...frame, asset: { ...asset, blob, mime: blob.type || 'image/png' } });
+      masked.add(frame.id);
+      switch (asset.kind) {
+        case 'url':
+          burned.push(frame);
+          break;
+        case 'blob': {
+          if (!compositor) throw new RedactionError('Cannot store a masked image without a compositor');
+          const blob = await compositor.redact({ asset, masks, signal });
+          burned.push({ ...frame, asset: { ...asset, blob, mime: blob.type || 'image/png' } });
+          break;
+        }
+        default:
+          assertNever(asset);
+      }
     }
     const items = session.items.map((item) => {
       if (!masked.has(item.frameId) || !item.enrichment.cropAsset) return item;
@@ -610,7 +647,17 @@ export function createPluginHost(options: PluginHostOptions): PluginHost {
       outputAsset: async () => {
         if (masks.length === 0) return asset;
         const blob = await draw((c) => c.redact({ asset, masks, signal }));
-        const source = asset.kind === 'blob' ? asset.source : 'original-media';
+        let source: CaptureSource;
+        switch (asset.kind) {
+          case 'blob':
+            source = asset.source;
+            break;
+          case 'url':
+            source = 'original-media';
+            break;
+          default:
+            return assertNever(asset);
+        }
         return { kind: 'blob', blob, mime: blob.type || 'image/png', source };
       },
       annotated: () => draw((c) => c.annotate({ asset, masks, items, signal })),

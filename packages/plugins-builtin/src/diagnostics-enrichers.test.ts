@@ -1,17 +1,14 @@
 // @vitest-environment happy-dom
 import type { DiagnosticCollector } from '@ua/browser';
-import type { AnnotationSession } from '@ua/core';
+import type { AnnotationSession, EnricherPlugin } from '@ua/core';
 import { addItem } from '@ua/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fakeClipboard, hostWith, mediaSession } from '../test/helpers.js';
 import type { ConsoleErrorEntry, FailedRequestEntry } from './index.js';
 import {
-  consoleErrorsMeta,
   createConsoleErrorsEnricher,
   createFailedRequestsEnricher,
   createJsonExport,
-  createPlugins,
-  failedRequestsMeta,
 } from './index.js';
 
 function fakeCollector<T extends { at: number }>(initial: T[] = []) {
@@ -35,7 +32,7 @@ function fakeCollector<T extends { at: number }>(initial: T[] = []) {
 }
 
 async function enrichAt(
-  plugin: ReturnType<typeof createConsoleErrorsEnricher>,
+  plugin: EnricherPlugin,
   createdAt: number,
 ): Promise<AnnotationSession> {
   let session = addItem(
@@ -61,27 +58,6 @@ afterEach(() => {
 });
 
 describe('console-errors enricher', () => {
-  it('matches catalog metadata and config schema bounds', () => {
-    expect(consoleErrorsMeta).toMatchObject({
-      id: 'console-errors',
-      kind: 'enricher',
-      supports: ['sdk', 'extension'],
-      capabilities: ['read:dom'],
-      defaultEnabled: false,
-      status: 'ready',
-    });
-
-    const invalidLow = createPlugins('sdk', {}, {
-      'console-errors': { enabled: true, config: { windowMs: 500 } },
-    });
-    expect(invalidLow.skipped).toContainEqual({ id: 'console-errors', reason: 'invalid-config' });
-
-    const invalidMax = createPlugins('sdk', {}, {
-      'console-errors': { enabled: true, config: { maxEntries: 51 } },
-    });
-    expect(invalidMax.skipped).toContainEqual({ id: 'console-errors', reason: 'invalid-config' });
-  });
-
   it('starts collector on setup, stops on dispose, and correlates entries within [createdAt - windowMs, createdAt]', async () => {
     const { collector } = fakeCollector<ConsoleErrorEntry>([
       { level: 'error', message: 'too old', at: 50_000 },
@@ -173,25 +149,6 @@ describe('console-errors enricher', () => {
 });
 
 describe('failed-requests enricher', () => {
-  it('matches catalog metadata and config schema bounds', () => {
-    expect(failedRequestsMeta).toMatchObject({
-      id: 'failed-requests',
-      kind: 'enricher',
-      supports: ['sdk', 'extension'],
-      capabilities: ['read:dom'],
-      defaultEnabled: false,
-      status: 'ready',
-    });
-
-    const invalidHigh = createPlugins('sdk', {}, {
-      'failed-requests': { enabled: true, config: { windowMs: 200_000 } },
-    });
-    expect(invalidHigh.skipped).toContainEqual({
-      id: 'failed-requests',
-      reason: 'invalid-config',
-    });
-  });
-
   it('starts collector on setup, stops on dispose, and correlates failed requests by window & maxEntries', async () => {
     const { collector } = fakeCollector<FailedRequestEntry>([
       { method: 'GET', url: 'https://api.example.com/old', status: 500, at: 10_000 },

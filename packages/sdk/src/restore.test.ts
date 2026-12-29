@@ -110,18 +110,18 @@ function leave(
 }
 
 describe('which draft comes back', () => {
-  it.each([
-    ['the same address', MEDIA, 1],
-    ['another query under a key without one', `${MEDIA}?id=A`, 0],
-    ['another path', 'https://a.example/other', 0],
-  ])('%s', async (_name, srcUrl, expected) => {
-    leave(`media:${MEDIA}`, srcUrl);
-    expect(await using(MEDIA, {}, pins)).toBe(expected);
-  });
-
-  it('none that does not say which picture it belongs to', async () => {
-    leave(`media:${MEDIA}`, undefined);
-    expect(await using(MEDIA, {}, pins)).toBe(0);
+  it('matches only the exact same picture address and ignores mismatched or missing srcUrl', async () => {
+    const cases: Array<[string, string | undefined, number]> = [
+      ['the same address', MEDIA, 1],
+      ['another query under a key without one', `${MEDIA}?id=A`, 0],
+      ['another path', 'https://a.example/other', 0],
+      ['missing srcUrl', undefined, 0],
+    ];
+    for (const [name, srcUrl, expected] of cases) {
+      drafts.clear();
+      leave(`media:${MEDIA}`, srcUrl);
+      expect(await using(MEDIA, {}, pins), name).toBe(expected);
+    }
   });
 
   it('its own, for an address with a query', async () => {
@@ -137,7 +137,7 @@ describe('which draft comes back', () => {
 });
 
 describe('what is stored', () => {
-  it.each([[{}], [{ scopeKey: 'mine' }]])('has no readable query: %j', async (options) => {
+  it('has no readable query in session, history, or enricher extras across default and custom scopeKeys', async () => {
     const secret = 'https://user:pa55@a.example/media?token=s3cret#fr4gment';
     const environment = {
       browser: { name: 'b', version: '1' },
@@ -150,16 +150,19 @@ describe('what is stored', () => {
       url: secret,
       title: 't',
     };
-    await using(secret, { ...options, environment }, addPin);
-    expect(drafts.size).toBe(1);
-    await send(secret, { ...options, environment });
-    expect(history).toHaveLength(1);
-    const stored = JSON.stringify([...drafts, ...history]);
-    expect(stored).not.toMatch(/s3cret|token|fr4gment|pa55/);
-    expect(stored).toContain('hi');
-  });
+    for (const options of [{}, { scopeKey: 'mine' }] as CreateAnnotatorOptions[]) {
+      drafts.clear();
+      history.length = 0;
+      await using(secret, { ...options, environment }, addPin);
+      expect(drafts.size, JSON.stringify(options)).toBe(1);
+      await send(secret, { ...options, environment });
+      expect(history, JSON.stringify(options)).toHaveLength(1);
+      const stored = JSON.stringify([...drafts, ...history]);
+      expect(stored, JSON.stringify(options)).not.toMatch(/s3cret|token|fr4gment|pa55/);
+      expect(stored, JSON.stringify(options)).toContain('hi');
+    }
 
-  it('has no readable query in what an enricher noted about the page', async () => {
+    drafts.clear();
     const page = { url: 'https://a.example/account?token=s3cret', title: 't' };
     leave('mine', MEDIA, { extras: { 'env-context': page } });
     const before = drafts.get('mine')!.revision;
@@ -222,21 +225,26 @@ describe('a draft from the time when more plugins were on', () => {
     extras: { 'env-context': { note: 'old-extra' }, 'gone-plugin': { note: 'gone-extra' } },
   };
 
-  it.each<[string, CreateAnnotatorOptions, RegExp[], RegExp[]]>([
-    ['the defaults', {}, [/#old-selector/], [/Secret/, /gone-extra/]],
-    [
-      'source files on',
-      { builtins: { 'dom-hybrid-enricher': { config: { sourceLocation: true } } } },
-      [/#old-selector/, /Secret\.tsx/],
-      [/gone-extra/],
-    ],
-    ['both off', { builtins: off }, [/old comment/], [/#old-selector/, /Secret/, /old-extra/, /gone-extra/]],
-  ])('keeps only what the plugins of now may write, with %s', async (_name, options, kept, gone) => {
-    leave(`media:${MEDIA}`, MEDIA, collected);
-    const text = await send(MEDIA, options);
-    for (const pattern of kept) expect(text).toMatch(pattern);
-    for (const pattern of gone) expect(text).not.toMatch(pattern);
-  });
+  it('keeps only what the plugins of now may write across default, sourceLocation, and disabled settings', async () => {
+    const cases: Array<[string, CreateAnnotatorOptions, RegExp[], RegExp[]]> = [
+      ['the defaults', {}, [/#old-selector/], [/Secret/, /gone-extra/]],
+      [
+        'source files on',
+        { builtins: { 'dom-hybrid-enricher': { config: { sourceLocation: true } } } },
+        [/#old-selector/, /Secret\.tsx/],
+        [/gone-extra/],
+      ],
+      ['both off', { builtins: off }, [/old comment/], [/#old-selector/, /Secret/, /old-extra/, /gone-extra/]],
+    ];
+    for (const [name, options, kept, gone] of cases) {
+      drafts.clear();
+      history.length = 0;
+      leave(`media:${MEDIA}`, MEDIA, collected);
+      const text = await send(MEDIA, options);
+      for (const pattern of kept) expect(text, `${name}:${pattern}`).toMatch(pattern);
+      for (const pattern of gone) expect(text, `${name}:${pattern}`).not.toMatch(pattern);
+    }
+  }, 10_000);
 });
 
 describe('the other ways out', () => {
@@ -250,9 +258,7 @@ describe('the other ways out', () => {
     extras: { 'env-context': env },
   };
 
-  it.each(['image-edit-prompt', 'ai-clipboard-som', 'webhook-multipart'])('%s', async (id) => {
-    leave(`media:${MEDIA}`, MEDIA, collected);
-    const old = drafts.get(`media:${MEDIA}`)!;
+  it('strips disabled enrichment across image-edit-prompt, ai-clipboard-som, and webhook-multipart', async () => {
     const environment = {
       ...env,
       os: { name: 'o', platform: 'p' },
@@ -263,29 +269,35 @@ describe('the other ways out', () => {
       dpr: 1,
       url: MEDIA,
     };
-    drafts.set(old.scopeKey, { ...old, environment });
-    const left: string[] = [];
-    const writeText = async (text: string) => void left.push(text);
-    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
-    vi.stubGlobal('fetch', async (url: unknown, init?: RequestInit) => {
-      if (!String(url).includes('hook.example')) throw new TypeError('Failed to fetch');
-      for (const part of (init!.body as FormData).values()) {
-        left.push(typeof part === 'string' ? part : await part.text());
-      }
-      return new Response('{}');
-    });
-    const options: CreateAnnotatorOptions = {
-      outputs: { send: id },
-      builtins: {
-        'env-context': { enabled: false },
-        'dom-hybrid-enricher': { enabled: false },
-        'webhook-multipart': { enabled: true, config: { url: 'https://hook.example/in' } },
-      },
-    };
-    const shown = await using(MEDIA, options, confirm);
-    expect(left.join()).toContain('old comment');
-    expect(shown + left.join()).not.toMatch(/Old title|#old-selector|timeZone|Time zone/);
-  });
+    for (const id of ['image-edit-prompt', 'ai-clipboard-som', 'webhook-multipart']) {
+      drafts.clear();
+      history.length = 0;
+      leave(`media:${MEDIA}`, MEDIA, collected);
+      const old = drafts.get(`media:${MEDIA}`)!;
+      drafts.set(old.scopeKey, { ...old, environment });
+      const left: string[] = [];
+      const writeText = async (text: string) => void left.push(text);
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+      vi.stubGlobal('fetch', async (url: unknown, init?: RequestInit) => {
+        if (!String(url).includes('hook.example')) throw new TypeError('Failed to fetch');
+        for (const part of (init!.body as FormData).values()) {
+          left.push(typeof part === 'string' ? part : await part.text());
+        }
+        return new Response('{}');
+      });
+      const options: CreateAnnotatorOptions = {
+        outputs: { send: id },
+        builtins: {
+          'env-context': { enabled: false },
+          'dom-hybrid-enricher': { enabled: false },
+          'webhook-multipart': { enabled: true, config: { url: 'https://hook.example/in' } },
+        },
+      };
+      const shown = await using(MEDIA, options, confirm);
+      expect(left.join(), id).toContain('old comment');
+      expect(shown + left.join(), id).not.toMatch(/Old title|#old-selector|timeZone|Time zone/);
+    }
+  }, 15_000);
 });
 
 describe('one layer over the page at a time', () => {
@@ -332,7 +344,7 @@ describe('one layer over the page at a time', () => {
     await Promise.all([a.destroy(), b.destroy()]);
   });
 
-  it('leaves a pasted image to the page while another picture loads', async () => {
+  it('leaves pasted images to the page while loading and allows concurrent inline layers', async () => {
     const annotator = createAnnotator();
     const opened = annotator.open(photo(MEDIA));
     const onActiveChange = vi.fn();
@@ -345,11 +357,9 @@ describe('one layer over the page at a time', () => {
     expect(onActiveChange).not.toHaveBeenCalled();
     await opened;
     await Promise.all([annotator.destroy(), waiting.destroy()]);
-  });
 
-  it('leaves inline layers next to each other alone', async () => {
-    const options = { ...quiet, layout: 'inline' as const };
-    const [a, b] = [createAnnotator(options), createAnnotator(options)];
+    const inlineOptions = { ...quiet, layout: 'inline' as const };
+    const [a, b] = [createAnnotator(inlineOptions), createAnnotator(inlineOptions)];
     await a.open(photo(MEDIA));
     await b.open(photo(MEDIA));
     expect(layers()).toHaveLength(2);

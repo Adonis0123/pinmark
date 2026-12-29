@@ -58,9 +58,10 @@ afterEach(async () => {
 });
 
 describe('createAnnotator', () => {
-  it('opens once, reports activity, closes and opens again', async () => {
+  it('opens once, reports activity and close reason, closes and opens again', async () => {
     const onActiveChange = vi.fn();
-    const { open, close, isActive } = create({ onActiveChange });
+    const onClose = vi.fn();
+    const { open, close, isActive } = create({ onActiveChange, onClose });
     await Promise.all([open(), open()]);
     expect(layers()).toHaveLength(1);
     expect(isActive()).toBe(true);
@@ -70,12 +71,6 @@ describe('createAnnotator', () => {
     expect(isActive()).toBe(false);
     await open();
     expect(onActiveChange.mock.calls).toEqual([[true], [false], [true]]);
-  });
-
-  it('reports the reason when the user leaves', async () => {
-    const onClose = vi.fn();
-    const { open, isActive } = create({ onClose });
-    await open();
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     await vi.waitFor(() => expect(onClose).toHaveBeenCalledExactlyOnceWith('dismissed'));
     expect(isActive()).toBe(false);
@@ -112,7 +107,7 @@ describe('createAnnotator', () => {
     expect(isActive()).toBe(true);
   });
 
-  it('puts a stored draft onto the fresh frame', async () => {
+  it('rebases a matching stored draft onto the fresh frame and ignores resized drafts', async () => {
     const old = makeFrame();
     let draft = createSession({ scopeKey: 'k', frame: old });
     draft = addItem(draft, { shape: { kind: 'pin', pointPct: { x: 1, y: 2 } }, comment: 'kept' });
@@ -128,12 +123,11 @@ describe('createAnnotator', () => {
     const session: AnnotationSession = onSessionChange.mock.calls[0]![0];
     expect(session.frames[0]!.id).not.toBe(old.id);
     expect(session.items[0]!.frameId).toBe(session.frames[0]!.id);
-  });
+    await annotator.destroy();
 
-  it('ignores a draft of an image that changed its size', async () => {
-    let draft = createSession({ scopeKey: 'k', frame: makeFrame(10) });
-    draft = addItem(draft, { shape: { kind: 'pin', pointPct: { x: 1, y: 2 } }, comment: 'old' });
-    await create({ plugins: [capture(), output, storage(draft)] }).open();
+    let resized = createSession({ scopeKey: 'k', frame: makeFrame(10) });
+    resized = addItem(resized, { shape: { kind: 'pin', pointPct: { x: 1, y: 2 } }, comment: 'old' });
+    await create({ plugins: [capture(), output, storage(resized)] }).open();
     expect(layerRoot().querySelectorAll('.pin')).toHaveLength(0);
   });
 
@@ -161,16 +155,15 @@ describe('findContainer', () => {
 describe('language', () => {
   const hint = () => layerRoot().querySelector('.hint')!.textContent;
 
-  it('is the one that the host asks for, whatever the browser prefers', async () => {
+  it('honors host language over browser locale and translates open-failure messages', async () => {
     vi.spyOn(navigator, 'language', 'get').mockReturnValue('zh-CN');
     await create({ language: 'en' }).open();
     expect(layerRoot().querySelector('[aria-label="Export"]')).not.toBeNull();
     await annotator.destroy();
     await create().open();
     expect(layerRoot().querySelector('[aria-label="导出"]')).not.toBeNull();
-  });
+    await annotator.destroy();
 
-  it('covers a picture that could not be opened', async () => {
     const broken = capture(async () => {
       throw new Error('no');
     });

@@ -6,26 +6,55 @@ import { describe, expect, it, vi } from 'vitest';
 // This file is not named after the READMEs: npm packs every `readme.*` of a package, tests included.
 const fromRoot = (file: string) => fileURLToPath(new URL(`../../${file}`, import.meta.url));
 
-/** Every README that shows the two quick starts. The one of `packages/sdk` is the page on npm. */
+/** Every README that shows the quick starts. The one of `packages/sdk` is the page on npm. */
 const READMES = ['README.md', 'README.zh-CN.md', 'packages/sdk/README.md'];
 
-/** The first fenced block of `language` in `file`. */
-function firstFence(file: string, language: string): string {
+/** Every fenced block of `language` in `file`, in order. */
+function fencesOf(file: string, language: string): string[] {
   const text = readFileSync(fromRoot(file), 'utf8');
-  const found = new RegExp(`^\`\`\`${language}\\n([\\s\\S]*?)^\`\`\`$`, 'm').exec(text);
-  if (!found) throw new Error(`${file} has no \`\`\`${language} block`);
-  return found[1]!;
+  const found: string[] = [];
+  const regex = new RegExp(`^\`\`\`${language}\\n([\\s\\S]*?)^\`\`\`$`, 'gm');
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(text)) !== null) {
+    found.push(match[1]!);
+  }
+  return found;
 }
 
 /**
- * Checks `code` as a file inside this package, so `@adonis0123/pinmark` resolves through the
- * `exports` of its manifest to the built types, as it does for someone who installed it.
+ * Adds minimal typed ambient context ONLY for documentation fragments that intentionally omit
+ * imports or placeholder variables (`photo`, `onSend`, `myCapture`, `myOutput`, `myCompositor`).
  */
-function check(code: string): { errors: string[]; nonNull: number } {
+function prepareSnippet(code: string): string {
+  const lines: string[] = [];
+  const hasImport = /^\s*import\b/m.test(code);
+  if (!hasImport) {
+    lines.push(
+      "import { annotate, createAnnotator, type CreateAnnotatorOptions } from '@adonis0123/pinmark';",
+    );
+    lines.push('declare const photo: HTMLImageElement;');
+    lines.push("declare const onSend: NonNullable<CreateAnnotatorOptions['onSend']>;");
+  } else if (code.includes("'@adonis0123/pinmark/custom'") && /\bmy(?:Capture|Output|Compositor)\b/.test(code)) {
+    lines.push(
+      "import type { CapturePlugin, ImageCompositor, OutputPlugin } from '@adonis0123/pinmark/custom';",
+    );
+    lines.push('declare const myCapture: CapturePlugin;');
+    lines.push('declare const myOutput: OutputPlugin;');
+    lines.push('declare const myCompositor: ImageCompositor;');
+  }
+  return lines.length === 0 ? code : `${lines.join('\n')}\n${code}`;
+}
+
+/**
+ * Typechecks a batch of virtual files inside `packages/pinmark/`, resolving `@adonis0123/pinmark`
+ * through its manifest `exports` to the built `.d.ts` files.
+ */
+function checkSnippets(
+  snippets: ReadonlyArray<{ label: string; code: string }>,
+): Array<{ label: string; errors: string[]; nonNull: number }> {
   if (!existsSync(fromRoot('packages/pinmark/dist/index.d.ts'))) {
     throw new Error('packages/pinmark/dist is missing. Run `pnpm build` first.');
   }
-  const name = fromRoot('packages/pinmark/readme-snippet.ts');
   const options: ts.CompilerOptions = {
     strict: true,
     noEmit: true,
@@ -35,21 +64,32 @@ function check(code: string): { errors: string[]; nonNull: number } {
     lib: ['lib.es2023.d.ts', 'lib.dom.d.ts', 'lib.dom.iterable.d.ts'],
     types: [],
   };
+  const files = new Map<string, string>();
+  const ordered = snippets.map((entry, idx) => {
+    const fileName = fromRoot(`packages/pinmark/__readme-snippet-${idx}.ts`);
+    files.set(fileName, entry.code);
+    return { ...entry, fileName };
+  });
   const host = ts.createCompilerHost(options);
   const { fileExists, readFile } = host;
-  host.fileExists = (file) => file === name || fileExists(file);
-  host.readFile = (file) => (file === name ? code : readFile(file));
-  const program = ts.createProgram([name], options, host);
-  const errors = ts
-    .getPreEmitDiagnostics(program)
-    .map(({ messageText }) => ts.flattenDiagnosticMessageText(messageText, '\n'));
-  let nonNull = 0;
-  const visit = (node: ts.Node): void => {
-    if (ts.isNonNullExpression(node)) nonNull += 1;
-    ts.forEachChild(node, visit);
-  };
-  visit(program.getSourceFile(name)!);
-  return { errors, nonNull };
+  host.fileExists = (file) => files.has(file) || fileExists(file);
+  host.readFile = (file) => files.get(file) ?? readFile(file);
+  const program = ts.createProgram([...files.keys()], options, host);
+  const diagnostics = ts.getPreEmitDiagnostics(program);
+
+  return ordered.map(({ label, fileName }) => {
+    const errors = diagnostics
+      .filter((d) => d.file?.fileName === fileName)
+      .map(({ messageText }) => ts.flattenDiagnosticMessageText(messageText, '\n'));
+    let nonNull = 0;
+    const visit = (node: ts.Node): void => {
+      if (ts.isNonNullExpression(node)) nonNull += 1;
+      ts.forEachChild(node, visit);
+    };
+    const sf = program.getSourceFile(fileName);
+    if (sf) visit(sf);
+    return { label, errors, nonNull };
+  });
 }
 
 type Stub = { selector: string; onclick: (() => unknown) | null; listeners: Array<() => unknown> };
@@ -80,34 +120,67 @@ function load(html: string) {
 }
 
 describe('the quick start of the READMEs', () => {
-  it.each(READMES)('%s: the TypeScript one compiles under strict without a non-null "!"', (file) => {
-    const code = firstFence(file, 'ts');
-    expect(code).toContain("from '@adonis0123/pinmark'");
-    expect(check(code)).toEqual({ errors: [], nonNull: 0 });
+  it('compiles every TypeScript fence across all READMEs under strict mode (with negative canary)', () => {
+    const positive: Array<{ label: string; code: string; enforceNoNonNull: boolean }> = [];
+
+    for (const file of READMES) {
+      const tsFences = fencesOf(file, 'ts');
+      expect(tsFences.length, `${file} should have at least one ts fence`).toBeGreaterThan(0);
+      expect(tsFences[0], `${file} first ts fence must import @adonis0123/pinmark`).toContain(
+        "from '@adonis0123/pinmark'",
+      );
+
+      for (const [index, fence] of tsFences.entries()) {
+        const isFirst = index === 0;
+        positive.push({
+          label: `${file} ts fence #${index + 1}`,
+          code: isFirst ? fence : prepareSnippet(fence),
+          enforceNoNonNull: isFirst,
+        });
+      }
+
+      const inline = /`(annotate\(photo, \{ outputs: [^`]+\))`/.exec(
+        readFileSync(fromRoot(file), 'utf8'),
+      )?.[1];
+      expect(inline, `${file} inline image-edit-prompt snippet missing`).toContain(
+        "send: 'image-edit-prompt'",
+      );
+      positive.push({
+        label: `${file} inline image-edit-prompt`,
+        code: `import { annotate } from '@adonis0123/pinmark';\ndeclare const photo: HTMLImageElement;\n${inline};\n`,
+        enforceNoNonNull: true,
+      });
+    }
+
+    const results = checkSnippets(positive);
+    for (const [idx, result] of results.entries()) {
+      expect(result.errors, `${result.label} failed typechecking`).toEqual([]);
+      if (positive[idx]!.enforceNoNonNull) {
+        expect(result.nonNull, `${result.label} should not use non-null "!"`).toBe(0);
+      }
+    }
+
+    // Negative canary: proves the compiler check catches broken calls.
+    const broken =
+      "import { annotate } from '@adonis0123/pinmark';\nannotate(document.querySelector('img'));\n";
+    const [canary] = checkSnippets([{ label: 'negative-canary', code: broken }]);
+    expect(canary!.errors).toHaveLength(1);
   }, 30_000);
 
-  it.each(READMES)('%s: the line that picks the image editing prompt compiles too', (file) => {
-    const line = /`(annotate\(photo, \{ outputs: [^`]+\))`/.exec(readFileSync(fromRoot(file), 'utf8'))?.[1];
-    expect(line).toContain("send: 'image-edit-prompt'");
-    const code = `import { annotate } from '@adonis0123/pinmark';\ndeclare const photo: HTMLImageElement;\n${line};\n`;
-    expect(check(code).errors).toEqual([]);
-  }, 30_000);
-
-  it('would notice a snippet that stops compiling', () => {
-    const broken = "import { annotate } from '@adonis0123/pinmark';\nannotate(document.querySelector('img'));\n";
-    expect(check(broken).errors).toHaveLength(1);
-  }, 30_000);
-
-  it.each(READMES)('%s: the one without a build step opens on a click, not when the page loads', (file) => {
-    const html = firstFence(file, 'html');
-    const { annotate, click } = load(html);
-    expect(annotate).not.toHaveBeenCalled();
-    click();
-    expect(annotate).toHaveBeenCalledTimes(1);
-    expect(annotate.mock.calls[0]![0]).toMatchObject({ selector: expect.any(String) });
-    // The snippet is a whole page: it brings the picture, the button and the script it needs.
-    expect(html).toContain('<script src="pinmark.global.js"></script>');
-    expect(html).toMatch(/<img\b/);
-    expect(html).toMatch(/<button\b/);
+  it('opens the no-build HTML quick start on click across all READMEs', () => {
+    for (const file of READMES) {
+      const [html] = fencesOf(file, 'html');
+      expect(html, `${file} missing html fence`).toBeTruthy();
+      const { annotate, click } = load(html!);
+      expect(annotate, `${file}: must not open on page load`).not.toHaveBeenCalled();
+      click();
+      expect(annotate, `${file}: must open on button click`).toHaveBeenCalledTimes(1);
+      expect(annotate.mock.calls[0]![0]).toMatchObject({ selector: expect.any(String) });
+      expect(html, `${file}: must load pinmark.global.js`).toContain(
+        '<script src="pinmark.global.js"></script>',
+      );
+      expect(html, `${file}: must include an <img>`).toMatch(/<img\b/);
+      expect(html, `${file}: must include a <button>`).toMatch(/<button\b/);
+    }
   });
 });

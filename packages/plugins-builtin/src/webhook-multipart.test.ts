@@ -59,18 +59,21 @@ function sent(httpFetch: { mock: { calls: Parameters<typeof fetch>[] } }) {
 }
 
 describe('webhook-multipart', () => {
-  it('gives an untyped original the type its asset declares', async () => {
-    const { host, httpFetch } = await setup({ includeCrops: false });
-    await host.runOutput(ID, pinned(mediaSession({
-      kind: 'blob',
-      blob: new Blob([JPEG_BYTES]),
-      mime: 'image/jpeg',
-      source: 'host-callback',
-    })));
-    expect(sent(httpFetch).files[0]).toEqual(['image', 'image.jpg', 'image/jpeg']);
-  });
+  it('posts metadata, untyped-asset MIME inference, and images under fixed field names', async () => {
+    const untyped = await setup({ includeCrops: false });
+    await untyped.host.runOutput(
+      ID,
+      pinned(
+        mediaSession({
+          kind: 'blob',
+          blob: new Blob([JPEG_BYTES]),
+          mime: 'image/jpeg',
+          source: 'host-callback',
+        }),
+      ),
+    );
+    expect(sent(untyped.httpFetch).files[0]).toEqual(['image', 'image.jpg', 'image/jpeg']);
 
-  it('posts metadata and images under fixed field names', async () => {
     const { host, httpFetch } = await setup();
     const session = boxed();
     expect(await host.runOutput(ID, session)).toEqual({ status: 204 });
@@ -97,37 +100,30 @@ describe('webhook-multipart', () => {
     expect(metadata.markdown).toContain('## Environment');
   });
 
-  it('honours the attachment switches and the selection', async () => {
-    const { host, httpFetch } = await setup({ includeCleanImage: false, includeCrops: false });
+  it('honours attachment switches, itemIds selection, and plain screenshots without annotations', async () => {
+    const filtered = await setup({ includeCleanImage: false, includeCrops: false });
     const session = boxed();
-    await host.runOutput(ID, session, { itemIds: [session.items[1]!.id] });
-    const { files, metadata } = sent(httpFetch);
-    expect(files.map(([field]) => field)).toEqual(['annotated']);
-    expect(metadata.annotations).toHaveLength(1);
+    await filtered.host.runOutput(ID, session, { itemIds: [session.items[1]!.id] });
+    expect(sent(filtered.httpFetch).files.map(([field]) => field)).toEqual(['annotated']);
+    expect(sent(filtered.httpFetch).metadata.annotations).toHaveLength(1);
+
+    const plain = await setup();
+    await plain.host.runOutput(ID, mediaSession());
+    expect(sent(plain.httpFetch).files.map(([field]) => field)).toEqual(['image', 'annotated']);
+    expect(sent(plain.httpFetch).metadata.annotations).toEqual([]);
   });
 
-  it('sends a plain screenshot without annotations', async () => {
-    const { host, httpFetch } = await setup();
-    await host.runOutput(ID, mediaSession());
-    const { files, metadata } = sent(httpFetch);
-    expect(files.map(([field]) => field)).toEqual(['image', 'annotated']);
-    expect(metadata.annotations).toEqual([]);
-  });
+  it('sends text alone for a linked image and sends nothing when a readable image cannot be drawn', async () => {
+    const linked = await setup();
+    await linked.host.runOutput(ID, pinned(mediaSession(linkAsset)));
+    expect(sent(linked.httpFetch).files).toEqual([]);
+    expect(sent(linked.httpFetch).metadata.images).toBe('unavailable');
 
-  it('sends text alone for a linked image and says that images are missing', async () => {
-    const { host, httpFetch } = await setup();
-    await host.runOutput(ID, pinned(mediaSession(linkAsset)));
-    const { files, metadata } = sent(httpFetch);
-    expect(files).toEqual([]);
-    expect(metadata.images).toBe('unavailable');
-  });
-
-  it('sends nothing when a readable image cannot be drawn', async () => {
     const compositor = fakeCompositor();
     compositor.annotate.mockRejectedValue(new Error('out of memory'));
-    const { host, httpFetch } = await setup({}, undefined, compositor);
-    await expect(host.runOutput(ID, boxed())).rejects.toMatchObject({ phase: 'format' });
-    expect(httpFetch).not.toHaveBeenCalled();
+    const broken = await setup({}, undefined, compositor);
+    await expect(broken.host.runOutput(ID, boxed())).rejects.toMatchObject({ phase: 'format' });
+    expect(broken.httpFetch).not.toHaveBeenCalled();
   });
 
   it('does not repeat page text that a mask hides', async () => {
@@ -147,22 +143,22 @@ describe('webhook-multipart', () => {
     expect(JSON.stringify(sent(httpFetch).metadata)).not.toContain('HIDDEN-BALANCE');
   });
 
-  it.each([400, 404, 500])('fails on HTTP %s without naming the address', async (status) => {
-    const { host } = await setup({}, async () => new Response('no', { status }));
-    const error = await host.runOutput(ID, boxed()).catch((e: unknown) => e);
-    expect(error).toMatchObject({
-      code: 'OUTPUT',
-      phase: 'deliver',
-      cause: { code: 'OUTPUT', message: `The webhook answered with HTTP ${status}` },
-    });
-    expect(String((error as Error).cause)).not.toContain('s3cr3t');
-  });
+  it('fails on HTTP 400/404/500 without leaking the URL, and when unreachable', async () => {
+    for (const status of [400, 404, 500]) {
+      const { host } = await setup({}, async () => new Response('no', { status }));
+      const error = await host.runOutput(ID, boxed()).catch((e: unknown) => e);
+      expect(error, `HTTP ${status}`).toMatchObject({
+        code: 'OUTPUT',
+        phase: 'deliver',
+        cause: { code: 'OUTPUT', message: `The webhook answered with HTTP ${status}` },
+      });
+      expect(String((error as Error).cause), `HTTP ${status} leak`).not.toContain('s3cr3t');
+    }
 
-  it('fails when the address cannot be reached', async () => {
-    const { host } = await setup({}, async () => {
+    const unreachable = await setup({}, async () => {
       throw new TypeError('Failed to fetch');
     });
-    await expect(host.runOutput(ID, boxed())).rejects.toMatchObject({
+    await expect(unreachable.host.runOutput(ID, boxed())).rejects.toMatchObject({
       cause: { code: 'OUTPUT', message: expect.stringContaining('could not be reached') },
     });
   });
@@ -211,28 +207,31 @@ describe('webhook-multipart', () => {
 });
 
 describe('cropRegion', () => {
-  it.each([
-    [{ kind: 'pin', pointPct: { x: 50, y: 50 } }, { x: 38, y: 38, w: 24, h: 24 }],
-    [{ kind: 'pin', pointPct: { x: 0, y: 100 } }, { x: 0, y: 76, w: 24, h: 24 }],
-    [{ kind: 'box', bboxPct: { x: 10, y: 20, w: 30, h: 40 } }, { x: 10, y: 20, w: 30, h: 40 }],
-    [{ kind: 'box', bboxPct: { x: 100, y: 50, w: 0, h: 0 } }, { x: 96, y: 48, w: 4, h: 4 }],
-    [
-      { kind: 'arrow', fromPct: { x: 10, y: 20 }, toPct: { x: 60, y: 50 } },
-      { x: 10, y: 20, w: 50, h: 30 },
-    ],
-    [
-      { kind: 'arrow', fromPct: { x: 10, y: 50 }, toPct: { x: 60, y: 50 } },
-      { x: 10, y: 48, w: 50, h: 4 },
-    ],
-    [
-      { kind: 'arrow', fromPct: { x: 20, y: 50 }, toPct: { x: 60, y: 50 }, bend: 25 },
-      { x: 20, y: 50, w: 40, h: 10 },
-    ],
-    [
-      { kind: 'arrow', fromPct: { x: 99, y: 99 }, toPct: { x: 100, y: 100 } },
-      { x: 96, y: 96, w: 4, h: 4 },
-    ],
-  ] as const)('%j', (shape, region) => {
-    expect(cropRegion(shape)).toEqual(region);
+  it('computes bounded crop regions for pin, box, and arrow shapes', () => {
+    const cases = [
+      [{ kind: 'pin', pointPct: { x: 50, y: 50 } }, { x: 38, y: 38, w: 24, h: 24 }],
+      [{ kind: 'pin', pointPct: { x: 0, y: 100 } }, { x: 0, y: 76, w: 24, h: 24 }],
+      [{ kind: 'box', bboxPct: { x: 10, y: 20, w: 30, h: 40 } }, { x: 10, y: 20, w: 30, h: 40 }],
+      [{ kind: 'box', bboxPct: { x: 100, y: 50, w: 0, h: 0 } }, { x: 96, y: 48, w: 4, h: 4 }],
+      [
+        { kind: 'arrow', fromPct: { x: 10, y: 20 }, toPct: { x: 60, y: 50 } },
+        { x: 10, y: 20, w: 50, h: 30 },
+      ],
+      [
+        { kind: 'arrow', fromPct: { x: 10, y: 50 }, toPct: { x: 60, y: 50 } },
+        { x: 10, y: 48, w: 50, h: 4 },
+      ],
+      [
+        { kind: 'arrow', fromPct: { x: 20, y: 50 }, toPct: { x: 60, y: 50 }, bend: 25 },
+        { x: 20, y: 50, w: 40, h: 10 },
+      ],
+      [
+        { kind: 'arrow', fromPct: { x: 99, y: 99 }, toPct: { x: 100, y: 100 } },
+        { x: 96, y: 96, w: 4, h: 4 },
+      ],
+    ] as const;
+    for (const [shape, region] of cases) {
+      expect(cropRegion(shape), JSON.stringify(shape)).toEqual(region);
+    }
   });
 });

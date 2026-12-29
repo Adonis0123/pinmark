@@ -13,21 +13,23 @@ const entry = (id: string, scopeKey = 'demo', expiresAt?: number): AnnotationSes
 const ids = (sessions: AnnotationSession[]) => sessions.map((s) => s.id);
 
 describe('memory-only', () => {
-  it('starts empty', async () => {
+  it('starts empty, isolates drafts per scope, and forgets everything on dispose', async () => {
     const storage = createMemoryStorage();
     expect(await storage.loadDraft('demo', never)).toBeNull();
     expect(await storage.listHistory('demo')).toEqual([]);
     expect(await storage.purgeExpired()).toBe(0);
     await expect(storage.clearDraft('demo')).resolves.toBeUndefined();
-  });
 
-  it('keeps drafts per scope', async () => {
-    const storage = createMemoryStorage();
     await storage.saveDraft(entry('a', 'one'), never);
     await storage.saveDraft(entry('b', 'two'), never);
     await storage.clearDraft('one');
     expect(await storage.loadDraft('one', never)).toBeNull();
     expect((await storage.loadDraft('two', never))?.id).toBe('b');
+
+    await storage.pushHistory(entry('a', 'two'), never);
+    await storage.dispose?.();
+    expect(await storage.loadDraft('two', never)).toBeNull();
+    expect(await storage.listHistory('two')).toEqual([]);
   });
 
   it('lists the newest first, once per session, at most 20', async () => {
@@ -41,16 +43,18 @@ describe('memory-only', () => {
     expect(ids(await storage.listHistory('other'))).toEqual([]);
   });
 
-  it.each([
-    [0, 0],
-    [-1, 0],
-    [NaN, 0],
-    [1.5, 1],
-    [2, 2],
-  ])('treats limit %s as %s entries', async (limit, count) => {
+  it('enforces listHistory limit edge cases', async () => {
     const storage = createMemoryStorage();
     for (const id of ['a', 'b', 'c']) await storage.pushHistory(entry(id), never);
-    expect(await storage.listHistory('demo', limit)).toHaveLength(count);
+    for (const [limit, count] of [
+      [0, 0],
+      [-1, 0],
+      [NaN, 0],
+      [1.5, 1],
+      [2, 2],
+    ] as const) {
+      expect(await storage.listHistory('demo', limit), `limit=${String(limit)}`).toHaveLength(count);
+    }
   });
 
   it('hides and purges expired sessions, the exact time included', async () => {
@@ -63,21 +67,13 @@ describe('memory-only', () => {
     expect(await storage.purgeExpired(100)).toBe(2);
     expect(await storage.purgeExpired(100)).toBe(0);
   });
-
-  it('forgets everything on dispose', async () => {
-    const storage = createMemoryStorage();
-    await storage.saveDraft(entry('a'), never);
-    await storage.pushHistory(entry('a'), never);
-    await storage.dispose?.();
-    expect(await storage.loadDraft('demo', never)).toBeNull();
-    expect(await storage.listHistory('demo')).toEqual([]);
-  });
 });
 
 describe('indexeddb-history', () => {
-  it('forwards every call to the store', async () => {
+  it('forwards calls and storeName to the backing store, and surfaces quota errors as STORAGE', async () => {
     const saved = entry('a');
     const store = {
+      storeName: 'indexeddb:x',
       saveDraft: vi.fn(async () => undefined),
       loadDraft: vi.fn(async () => saved),
       clearDraft: vi.fn(async () => undefined),
@@ -85,7 +81,12 @@ describe('indexeddb-history', () => {
       listHistory: vi.fn(async () => [saved]),
       purgeExpired: vi.fn(async () => 2),
     } satisfies SessionStorePort;
-    const host = await hostWith([createIndexedDbHistory(store)]);
+    const plugin = createIndexedDbHistory(store);
+    expect(plugin.storeName).toBe('indexeddb:x');
+    expect(createIndexedDbHistory({} as SessionStorePort)).not.toHaveProperty('storeName');
+    expect(createMemoryStorage().storeName).toBeNull();
+
+    const host = await hostWith([plugin]);
     await host.saveDraft(saved);
     await host.pushHistory(saved);
     await host.clearDraft('demo');
@@ -96,22 +97,13 @@ describe('indexeddb-history', () => {
     expect(store.pushHistory).toHaveBeenCalledWith(saved, expect.any(AbortSignal));
     expect(store.clearDraft).toHaveBeenCalledWith('demo');
     expect(store.listHistory).toHaveBeenCalledWith('demo', 4);
-  });
 
-  it('passes the name of the database on, and memory says that nobody else reaches it', () => {
-    const store = { storeName: 'indexeddb:x' } as SessionStorePort;
-    expect(createIndexedDbHistory(store).storeName).toBe('indexeddb:x');
-    expect(createIndexedDbHistory({} as SessionStorePort)).not.toHaveProperty('storeName');
-    expect(createMemoryStorage().storeName).toBeNull();
-  });
-
-  it('surfaces a full disk as a storage error', async () => {
     const full = async () => {
       throw new Error('QuotaExceededError');
     };
-    const host = await hostWith([
+    const fullHost = await hostWith([
       createIndexedDbHistory({ saveDraft: full } as unknown as SessionStorePort),
     ]);
-    await expect(host.saveDraft(entry('a'))).rejects.toMatchObject({ code: 'STORAGE' });
+    await expect(fullHost.saveDraft(entry('a'))).rejects.toMatchObject({ code: 'STORAGE' });
   });
 });

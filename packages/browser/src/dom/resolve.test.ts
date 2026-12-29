@@ -44,8 +44,9 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe('unchanged page', () => {
-  it('describes the live element with high confidence', async () => {
-    const match = matchOf(await resolveDomAt(pin(110, 140), prepareDomSnapshot()));
+  it('describes the live element with high confidence and works on a JSON-roundtripped snapshot', async () => {
+    const snapshot = prepareDomSnapshot();
+    const match = matchOf(await resolveDomAt(pin(110, 140), snapshot));
     expect(match).toMatchObject({
       tagName: 'button',
       confidence: 'high',
@@ -58,22 +59,17 @@ describe('unchanged page', () => {
     expect(match.computedStyles).toMatchObject({ color: 'red' });
     expect(match.computedStyles).not.toHaveProperty('cursor');
     expect(match).not.toHaveProperty('source');
+
+    const roundTripped = JSON.parse(JSON.stringify(snapshot));
+    expect(matchOf(await resolveDomAt(pin(10, 210), roundTripped)).confidence).toBe('high');
   });
 
-  it('works on a snapshot that went through JSON', async () => {
-    const snapshot = JSON.parse(JSON.stringify(prepareDomSnapshot()));
-    expect(matchOf(await resolveDomAt(pin(10, 210), snapshot)).confidence).toBe('high');
-  });
-
-  it('maps percent to `surfaceRect` for media', async () => {
+  it('maps percent to `surfaceRect` for media and hides the overlay during hit testing only', async () => {
+    const snapshot = prepareDomSnapshot();
     const surfaceRect = { x: 0, y: 200, w: 400, h: 50 };
     const shape: AnnotationShape = { kind: 'pin', pointPct: { x: 50, y: 50 } };
-    const result = await resolveDomAt(shape, prepareDomSnapshot(), { surfaceRect });
-    expect(matchOf(result).tagName).toBe('p');
-  });
+    expect(matchOf(await resolveDomAt(shape, snapshot, { surfaceRect })).tagName).toBe('p');
 
-  it('hides the overlay during hit testing only', async () => {
-    const snapshot = prepareDomSnapshot();
     document.body.insertAdjacentHTML('beforeend', '<x-overlay data-rect="0,0,1000,500"></x-overlay>');
     const overlay = $('x-overlay');
     const withOverlayHidden = vi.fn(async <T>(fn: () => T) => {
@@ -142,42 +138,46 @@ describe('layers that are seen but not clicked', () => {
     expect(document.adoptedStyleSheets).toEqual([]);
   });
 
-  it.each([
-    ['a coloured box', `<i ${AT} style="pointer-events:none;background-color:red"></i>`, 'low i'],
-    ['an svg shape', `<svg ${THROUGH} ${AT}><rect ${THROUGH} ${AT}></rect></svg>`, 'low svg'],
-    ['a picture', `<img ${AT} style="pointer-events:none">`, 'low img'],
-  ])('does so for %s', async (_name, overlay, expected) => {
-    expect(await candidates(UNDER + overlay)).toEqual([expected, 'low button UNDER']);
+  it('names painted non-clickable overlays first (coloured box, svg shape, picture)', async () => {
+    const paintedCases = [
+      ['a coloured box', `<i ${AT} style="pointer-events:none;background-color:red"></i>`, 'low i'],
+      ['an svg shape', `<svg ${THROUGH} ${AT}><rect ${THROUGH} ${AT}></rect></svg>`, 'low svg'],
+      ['a picture', `<img ${AT} style="pointer-events:none">`, 'low img'],
+    ] as const;
+    for (const [label, overlay, expected] of paintedCases) {
+      expect(await candidates(UNDER + overlay), label).toEqual([expected, 'low button UNDER']);
+    }
   });
 
-  it.each([
-    ['inert', `<div inert ${AT}>OVERLAY</div>`],
-    ['part of an inert tree', `<section inert><div ${AT}>OVERLAY</div></section>`],
-    ['out of reach', `<div ${AT} style="pointer-events:none !important">OVERLAY</div>`],
-  ])('cannot order an overlay that is %s, so nothing is certain', async (_name, overlay) => {
-    const answer = await candidates(UNDER + overlay);
-    expect(answer).toHaveLength(2);
-    expect(answer).toEqual(expect.arrayContaining(['low div OVERLAY', 'low button UNDER']));
+  it('cannot order inert, inert-tree, or pointer-events:none !important overlays', async () => {
+    const unorderedCases = [
+      ['inert', `<div inert ${AT}>OVERLAY</div>`],
+      ['part of an inert tree', `<section inert><div ${AT}>OVERLAY</div></section>`],
+      ['out of reach', `<div ${AT} style="pointer-events:none !important">OVERLAY</div>`],
+    ] as const;
+    for (const [label, overlay] of unorderedCases) {
+      const answer = await candidates(UNDER + overlay);
+      expect(answer, label).toHaveLength(2);
+      expect(answer, label).toEqual(expect.arrayContaining(['low div OVERLAY', 'low button UNDER']));
+    }
   });
 
-  it('does not mistake cut-off inert content for an overlay', async () => {
+  it('ignores cut-off inert content and finds overlays inside open shadow roots', async () => {
     const collapsed = `<div inert style="overflow-x:hidden" data-rect="0,0,200,0"><p ${AT}>x</p></div>`;
     expect(await candidates(UNDER + collapsed)).toEqual(['high button UNDER']);
-  });
 
-  it('finds an overlay inside an open shadow root', async () => {
     render(`${UNDER}<x-over data-rect="0,0,200,50"></x-over>`);
     attachShadow($('x-over'), `<b ${AT} style="pointer-events:none">OVERLAY</b>`);
     const result = await resolveDomAt(pin(50, 25), prepareDomSnapshot());
     expect(result).toMatchObject({ matches: [{ tagName: 'b', confidence: 'low' }, {}] });
   });
 
-  it('does not vouch for a host with a closed shadow root', async () => {
-    const answer = await candidates(`${UNDER}<x-over ${AT}></x-over>`);
-    expect(answer).toEqual(['low x-over', 'low button UNDER']);
-  });
+  it('does not vouch for closed-shadow hosts or pseudo-element-only overlays', async () => {
+    expect(await candidates(`${UNDER}<x-over ${AT}></x-over>`)).toEqual([
+      'low x-over',
+      'low button UNDER',
+    ]);
 
-  it('does not vouch for an element that is on top through a pseudo-element only', async () => {
     const compute = getComputedStyle;
     vi.stubGlobal('getComputedStyle', (element: Element, pseudo?: string) => {
       if (pseudo !== '::after' || element.localName !== 'div') return compute(element, pseudo);
@@ -186,47 +186,46 @@ describe('layers that are seen but not clicked', () => {
       return style;
     });
     try {
-      const answer = await candidates(`${UNDER}<div ${AT}></div>`);
-      expect(answer).toEqual(['low div', 'low button UNDER']);
+      expect(await candidates(`${UNDER}<div ${AT}></div>`)).toEqual(['low div', 'low button UNDER']);
     } finally {
       vi.unstubAllGlobals();
     }
   });
 
-  it.each([
-    ['a transparent layer that lets clicks through', `${UNDER}<div ${AT} style="pointer-events:none"></div>`, 'high button UNDER'],
-    ['an overlay that lies below', `<div ${AT} style="pointer-events:none">OVERLAY</div>${UNDER}`, 'high button UNDER'],
-    ['the icon of a button', `<button ${AT}><svg ${THROUGH} ${AT}><rect ${THROUGH} ${AT}></rect></svg></button>`, 'high button'],
-    ['a clickable child of an overlay', `${UNDER}<div style="pointer-events:none"><b ${AT}>OVERLAY</b></div>`, 'high b OVERLAY'],
-    ['a disabled button', `${UNDER}<button disabled ${AT}>OFF</button>`, 'high button OFF'],
-  ])('keeps `high` for %s', async (_name, html, expected) => {
-    expect(await candidates(html)).toEqual([expected]);
+  it('keeps `high` when non-obscuring layers, icons, clickable overlay children, or disabled buttons match', async () => {
+    const highCases = [
+      ['a transparent layer that lets clicks through', `${UNDER}<div ${AT} style="pointer-events:none"></div>`, 'high button UNDER'],
+      ['an overlay that lies below', `<div ${AT} style="pointer-events:none">OVERLAY</div>${UNDER}`, 'high button UNDER'],
+      ['the icon of a button', `<button ${AT}><svg ${THROUGH} ${AT}><rect ${THROUGH} ${AT}></rect></svg></button>`, 'high button'],
+      ['a clickable child of an overlay', `${UNDER}<div style="pointer-events:none"><b ${AT}>OVERLAY</b></div>`, 'high b OVERLAY'],
+      ['a disabled button', `${UNDER}<button disabled ${AT}>OFF</button>`, 'high button OFF'],
+    ] as const;
+    for (const [label, html, expected] of highCases) {
+      expect(await candidates(html), label).toEqual([expected]);
+    }
   });
 
-  it('prefers what is seen to an invisible layer that catches the click', async () => {
-    const answer = await candidates(`${UNDER}<div ${AT}></div>`);
-    expect(answer).toEqual(['low button UNDER', 'low div']);
-  });
+  it('prefers what is seen over an invisible click-catcher and drops certainty on partly covered boxes', async () => {
+    expect(await candidates(`${UNDER}<div ${AT}></div>`)).toEqual(['low button UNDER', 'low div']);
 
-  it('is not certain about a box when an overlay covers one of its points', async () => {
     const cover = '<div data-rect="0,0,60,50" style="pointer-events:none">OVERLAY</div>';
-    const answer = await candidates(UNDER + cover, box(0, 0, 200, 50));
-    expect(answer).toEqual(['low button UNDER', 'low div OVERLAY']);
+    expect(await candidates(UNDER + cover, box(0, 0, 200, 50))).toEqual([
+      'low button UNDER',
+      'low div OVERLAY',
+    ]);
   });
 
-  it('notices that a passing overlay is gone', async () => {
+  it('notices a gone passing overlay while ignoring a removed empty container', async () => {
     render(`${UNDER}<div ${AT} style="pointer-events:none">TOAST</div>`);
     const snapshot = prepareDomSnapshot();
     $('div').remove();
     const match = matchOf(await resolveDomAt(pin(50, 25), snapshot));
     expect(match).toMatchObject({ tagName: 'div', confidence: 'low', textSnippet: 'TOAST' });
-  });
 
-  it('does not miss an empty container that is gone', async () => {
     render(`${UNDER}<div ${AT}></div>`);
-    const snapshot = prepareDomSnapshot();
+    const emptySnap = prepareDomSnapshot();
     $('div').remove();
-    expect(matchOf(await resolveDomAt(pin(50, 25), snapshot)).confidence).toBe('high');
+    expect(matchOf(await resolveDomAt(pin(50, 25), emptySnap)).confidence).toBe('high');
   });
 
   it('remembers an overlay that is turning transparent', async () => {
@@ -291,17 +290,20 @@ describe('shadow DOM', () => {
 });
 
 describe('changed page', () => {
-  it.each([
-    ['removed', () => $('#menu').remove()],
-    ['hidden', () => ($('#menu').style.display = 'none')],
-  ])('names the menu item, not what is under it, after the menu was %s', async (_name, close) => {
-    render(MENU);
-    const snapshot = prepareDomSnapshot();
-    close();
-    const match = matchOf(await resolveDomAt(pin(50, 140), snapshot));
-    expect(match).toMatchObject({ tagName: 'a', confidence: 'low', textSnippet: 'Delete' });
-    expect(match.cssSelector).toBe('#menu > a:nth-of-type(2)');
-    expect(match).not.toHaveProperty('computedStyles');
+  it('names the menu item, not what is under it, after the menu was removed or hidden', async () => {
+    const closeCases: Array<[string, () => void]> = [
+      ['removed', () => $('#menu').remove()],
+      ['hidden', () => ($('#menu').style.display = 'none')],
+    ];
+    for (const [label, close] of closeCases) {
+      render(MENU);
+      const snapshot = prepareDomSnapshot();
+      close();
+      const match = matchOf(await resolveDomAt(pin(50, 140), snapshot));
+      expect(match, label).toMatchObject({ tagName: 'a', confidence: 'low', textSnippet: 'Delete' });
+      expect(match.cssSelector, label).toBe('#menu > a:nth-of-type(2)');
+      expect(match, label).not.toHaveProperty('computedStyles');
+    }
   });
 
   it('reports detached when removed items cannot be told apart', async () => {
@@ -324,18 +326,21 @@ describe('changed page', () => {
     expect(match).toMatchObject({ tagName: 'dialog', confidence: 'high' });
   });
 
-  it.each([
-    ['removed', () => $('main p').remove()],
-    ['moved', () => $('main p').setAttribute('data-rect', '0,300,400,100')],
-  ])('keeps the menu item when partly covered text below it was %s', async (_name, change) => {
-    render(MENU);
-    const snapshot = prepareDomSnapshot();
-    change();
-    expect(matchOf(await resolveDomAt(pin(50, 140), snapshot))).toMatchObject({
-      tagName: 'a',
-      confidence: 'high',
-      textSnippet: 'Delete',
-    });
+  it('keeps the menu item when partly covered text below it was removed or moved', async () => {
+    const changes: Array<[string, () => void]> = [
+      ['removed', () => $('main p').remove()],
+      ['moved', () => $('main p').setAttribute('data-rect', '0,300,400,100')],
+    ];
+    for (const [label, change] of changes) {
+      render(MENU);
+      const snapshot = prepareDomSnapshot();
+      change();
+      expect(matchOf(await resolveDomAt(pin(50, 140), snapshot)), label).toMatchObject({
+        tagName: 'a',
+        confidence: 'high',
+        textSnippet: 'Delete',
+      });
+    }
   });
 
   it('notices a removed layer whose centre was covered by a third element', async () => {
@@ -350,57 +355,52 @@ describe('changed page', () => {
     });
   });
 
-  it('ignores new text in an element that still lies below', async () => {
+  it('ignores new text below and gives up when corner-only overlap hides paint order', async () => {
     render('<p data-rect="0,0,100,100">One</p><div data-rect="80,80,100,100">Two</div>');
-    const snapshot = prepareDomSnapshot();
+    const textSnap = prepareDomSnapshot();
     $('p').textContent = 'Changed';
-    expect(matchOf(await resolveDomAt(pin(90, 90), snapshot))).toMatchObject({
+    expect(matchOf(await resolveDomAt(pin(90, 90), textSnap))).toMatchObject({
       tagName: 'div',
       confidence: 'high',
     });
-  });
 
-  it('gives up when nothing tells which of two elements was on top', async () => {
     // They overlap in a corner only, so neither centre shows both.
     render('<p data-rect="0,0,100,100">One</p><div data-rect="80,80,100,100">Two</div>');
-    const snapshot = prepareDomSnapshot();
+    const orderSnap = prepareDomSnapshot();
     $('div').remove();
-    expect(await resolveDomAt(pin(90, 90), snapshot)).toMatchObject({ status: 'unavailable' });
+    expect(await resolveDomAt(pin(90, 90), orderSnap)).toMatchObject({ status: 'unavailable' });
   });
 
-  it('is stale, with the old text, when the same node shows other content', async () => {
-    const snapshot = prepareDomSnapshot();
+  it('marks a recycled node or recycled list row as stale with old text', async () => {
+    const pageSnap = prepareDomSnapshot();
     $('p').textContent = 'Recycled row';
-    expect(matchOf(await resolveDomAt(pin(10, 210), snapshot))).toMatchObject({
+    expect(matchOf(await resolveDomAt(pin(10, 210), pageSnap))).toMatchObject({
       tagName: 'p',
       confidence: 'stale',
       textSnippet: 'First paragraph',
     });
-  });
 
-  it('is stale when the row around an unchanged button was recycled', async () => {
     render(`<ul data-rect="0,0,500,100"><li data-rect="0,0,500,50">
       <span data-rect="0,0,100,50">Alice</span><button data-rect="400,0,50,50">Delete</button>
     </li></ul>`);
-    const snapshot = prepareDomSnapshot();
-    expect(matchOf(await resolveDomAt(pin(410, 10), snapshot)).confidence).toBe('high');
+    const rowSnap = prepareDomSnapshot();
+    expect(matchOf(await resolveDomAt(pin(410, 10), rowSnap)).confidence).toBe('high');
     $('span').textContent = 'Bob';
-    expect(matchOf(await resolveDomAt(pin(410, 10), snapshot)).confidence).toBe('stale');
+    expect(matchOf(await resolveDomAt(pin(410, 10), rowSnap)).confidence).toBe('stale');
   });
 
-  it('is stale when the element moved away', async () => {
-    const snapshot = prepareDomSnapshot();
+  it('marks moved elements stale and looks below elements that appeared later', async () => {
+    const moveSnap = prepareDomSnapshot();
     $('p').setAttribute('data-rect', '0,300,400,50');
-    expect(matchOf(await resolveDomAt(pin(10, 210), snapshot))).toMatchObject({
+    expect(matchOf(await resolveDomAt(pin(10, 210), moveSnap))).toMatchObject({
       confidence: 'stale',
       textSnippet: 'First paragraph',
     });
-  });
 
-  it('looks below an element that appeared later', async () => {
-    const snapshot = prepareDomSnapshot();
+    render(PAGE);
+    const toastSnap = prepareDomSnapshot();
     document.body.insertAdjacentHTML('beforeend', '<aside data-rect="0,0,1000,500">Toast</aside>');
-    expect(matchOf(await resolveDomAt(pin(10, 210), snapshot))).toMatchObject({
+    expect(matchOf(await resolveDomAt(pin(10, 210), toastSnap))).toMatchObject({
       tagName: 'p',
       confidence: 'low',
     });
@@ -415,38 +415,35 @@ describe('changed page', () => {
 });
 
 describe('limited knowledge', () => {
-  it('gives low confidence when the budget left the element out', async () => {
+  it('gives low confidence when truncated by budget and unavailable for an empty snapshot', async () => {
     const snapshot = prepareDomSnapshot(document, { maxNodes: 3 });
     expect(snapshot.truncated).toBe(true);
     expect(matchOf(await resolveDomAt(pin(110, 140), snapshot))).toMatchObject({
       tagName: 'button',
       confidence: 'low',
     });
-  });
 
-  it('is unavailable for an empty snapshot', async () => {
     document.body.innerHTML = '';
-    const snapshot = { ...prepareDomSnapshot(), nodes: [] };
-    expect(await resolveDomAt(pin(1, 1), snapshot)).toMatchObject({ status: 'unavailable' });
+    const empty = { ...prepareDomSnapshot(), nodes: [] };
+    expect(await resolveDomAt(pin(1, 1), empty)).toMatchObject({ status: 'unavailable' });
   });
 });
 
 describe('cross-origin frames', () => {
-  it('returns the host only', async () => {
+  it('returns only the host for cross-origin iframes and omits host when none exists', async () => {
     render('<iframe src="https://pay.test:8443/checkout?token=1" data-rect="0,0,300,300"></iframe>');
     const snapshot = prepareDomSnapshot();
     const expected = { status: 'cross_origin_iframe', iframeHost: 'pay.test:8443' };
     expect(await resolveDomAt(pin(50, 50), snapshot)).toEqual(expected);
     $('iframe').remove();
     expect(await resolveDomAt(pin(50, 50), snapshot)).toEqual(expected);
-  });
 
-  it('leaves the host out when there is none', async () => {
     render('<iframe sandbox srcdoc="x" data-rect="0,0,300,300"></iframe>');
     Object.defineProperty($('iframe'), 'contentDocument', { value: null });
     vi.spyOn($('iframe'), 'baseURI', 'get').mockReturnValue('about:blank');
-    const result = await resolveDomAt(pin(50, 50), prepareDomSnapshot());
-    expect(result).toEqual({ status: 'cross_origin_iframe' });
+    expect(await resolveDomAt(pin(50, 50), prepareDomSnapshot())).toEqual({
+      status: 'cross_origin_iframe',
+    });
   });
 });
 
@@ -455,19 +452,11 @@ describe('boxes', () => {
     render(`<section data-rect="0,0,500,400"><h2 data-rect="200,150,100,100">Title</h2></section>`),
   );
 
-  it('takes the element most sample points agree on', async () => {
-    const result = await resolveDomAt(box(0, 0, 500, 400), prepareDomSnapshot());
-    expect(matchOf(result).tagName).toBe('section');
-  });
-
-  it('accepts a box drawn slightly around the target', async () => {
-    const result = await resolveDomAt(box(195, 145, 110, 110), prepareDomSnapshot());
-    expect(matchOf(result).tagName).toBe('h2');
-  });
-
-  it('accepts a box without area', async () => {
-    const result = await resolveDomAt(box(250, 200, 0, 0), prepareDomSnapshot());
-    expect(matchOf(result).tagName).toBe('h2');
+  it('picks the majority element and accepts slightly larger or zero-area boxes', async () => {
+    const snapshot = prepareDomSnapshot();
+    expect(matchOf(await resolveDomAt(box(0, 0, 500, 400), snapshot)).tagName).toBe('section');
+    expect(matchOf(await resolveDomAt(box(195, 145, 110, 110), snapshot)).tagName).toBe('h2');
+    expect(matchOf(await resolveDomAt(box(250, 200, 0, 0), snapshot)).tagName).toBe('h2');
   });
 
   it('rejects an invalid shape', async () => {
@@ -490,72 +479,87 @@ describe('text', () => {
     expect(await textAt(html)).toBe('Seen it den');
   });
 
-  it.each([
-    'filter:opacity(0)',
-    'filter:blur(2px) opacity(0%)',
-    'display:block;content-visibility:hidden',
-    'position:absolute;clip:rect(0,0,0,0)',
-    'position:absolute;clip:rect(1px, 1px, 1px, 1px)',
-    'clip-path:inset(100%)',
-    'clip-path:inset(50%)',
-    'clip-path:inset(0% 100% 0% 0%)',
-    'clip-path:circle(0px at 50% 50%)',
-    'display:block;transform:matrix(0, 0, 0, 0, 0, 0)',
-    'display:block;scale:0',
-    'color:transparent',
-    'color:rgba(255, 0, 0, 0)',
-    'font-size:0',
-  ])('leaves out text hidden by %s', async (style) => {
-    expect(await textAt(`Seen <b style="${style}">GHOST</b> End`)).toBe('Seen End');
+  it('leaves out text hidden by CSS filter, content-visibility, clip, clip-path, transform, scale, color, or font-size', async () => {
+    const hiddenStyles = [
+      'filter:opacity(0)',
+      'filter:blur(2px) opacity(0%)',
+      'display:block;content-visibility:hidden',
+      'position:absolute;clip:rect(0,0,0,0)',
+      'position:absolute;clip:rect(1px, 1px, 1px, 1px)',
+      'clip-path:inset(100%)',
+      'clip-path:inset(50%)',
+      'clip-path:inset(0% 100% 0% 0%)',
+      'clip-path:circle(0px at 50% 50%)',
+      'display:block;transform:matrix(0, 0, 0, 0, 0, 0)',
+      'display:block;scale:0',
+      'color:transparent',
+      'color:rgba(255, 0, 0, 0)',
+      'font-size:0',
+    ];
+    for (const style of hiddenStyles) {
+      expect(await textAt(`Seen <b style="${style}">GHOST</b> End`), style).toBe('Seen End');
+    }
   });
 
-  it.each([
-    'filter:opacity(0.5)',
-    'content-visibility:hidden;display:inline',
-    'clip:rect(0,0,0,0)',
-    'clip-path:inset(40%)',
-    'clip-path:inset(100px)',
-    'display:inline;transform:matrix(0, 0, 0, 0, 0, 0)',
-    'display:block;transform:matrix(0, 1, -1, 0, 0, 0)',
-    'color:rgb(0, 0, 0)',
-    'color:transparent;background-clip:text',
-    'color:transparent;text-shadow:0 0 2px red',
-    'opacity:0.01',
-  ])('keeps text that %s does not hide', async (style) => {
-    expect(await textAt(`Seen <b style="${style}">SHOWN</b> End`)).toMatch(/^Seen SHOWN End$/);
+  it('keeps text that partial opacity, inline/unpositioned styles, or text-clip/shadow do not hide', async () => {
+    const visibleStyles = [
+      'filter:opacity(0.5)',
+      'content-visibility:hidden;display:inline',
+      'clip:rect(0,0,0,0)',
+      'clip-path:inset(40%)',
+      'clip-path:inset(100px)',
+      'display:inline;transform:matrix(0, 0, 0, 0, 0, 0)',
+      'display:block;transform:matrix(0, 1, -1, 0, 0, 0)',
+      'color:rgb(0, 0, 0)',
+      'color:rgb(255, 255, 255);background-color:rgb(255, 255, 255)',
+      'color:transparent;background-clip:text',
+      'color:transparent;text-shadow:0 0 2px red',
+      'opacity:0.01',
+      'opacity:0.05',
+    ];
+    for (const style of visibleStyles) {
+      expect(await textAt(`Seen <b style="${style}">SHOWN</b> End`), style).toMatch(/^Seen SHOWN End$/);
+    }
+
+    // BRW-05: low non-zero opacity and matching foreground/background colors still resolve as visible.
+    render(
+      '<p data-rect="0,0,200,50" style="opacity:0.05;color:rgb(255, 255, 255);background-color:rgb(255, 255, 255)">SHOWN</p>',
+    );
+    expect(matchOf(await resolveDomAt(pin(10, 10), prepareDomSnapshot()))).toMatchObject({
+      tagName: 'p',
+      confidence: 'high',
+      textSnippet: 'SHOWN',
+    });
   });
 
-  it('leaves out text that is moved off the page', async () => {
-    vi.spyOn(Range.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(-9999, 0, 50, 20));
+  it('leaves out off-page text, closed details, and canvas fallbacks', async () => {
+    const spy = vi
+      .spyOn(Range.prototype, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(-9999, 0, 50, 20));
     expect(await textAt('Seen <b style="text-indent:-9999px">GHOST</b> End')).toBe('Seen End');
+    spy.mockRestore();
+
     const moved = '<b style="position:absolute" data-rect="-9999,0,50,20">GHOST</b>';
     expect(await textAt(`Seen ${moved} End`)).toBe('Seen End');
-  });
 
-  it('leaves out closed details and fallbacks', async () => {
     const html = 'Seen <details><summary>More</summary>GHOST</details><canvas>GHOST</canvas>';
     expect(await textAt(html)).toBe('Seen More');
     expect(await textAt('<details open><summary>More</summary> text</details>')).toBe('More text');
   });
 
-  it('is cut at 120 characters without splitting an emoji', async () => {
+  it('cuts at 120 characters without splitting emoji and omits blank text', async () => {
     expect(await textAt('a'.repeat(121))).toBe('a'.repeat(120));
     expect(await textAt('a'.repeat(119) + '😀😀')).toBe('a'.repeat(119));
-  });
-
-  it('is left out when there is none', async () => {
     expect(await textAt('  ')).toBeUndefined();
   });
 
-  it('never leaks private content through any field', async () => {
+  it('never leaks private content through any field and ignores a ticking clock in a large container', async () => {
     render(`<div data-private data-rect="0,0,500,400"><p aria-label="Alice" class="alice"
       data-name="alice" data-rect="0,0,500,400">Alice Smith</p></div>`);
     const match = matchOf(await resolveDomAt(pin(1, 1), prepareDomSnapshot()));
     expect(match.tagName).toBe('p');
     expect(JSON.stringify(match).toLowerCase()).not.toContain('alice');
-  });
 
-  it('ignores a ticking clock inside a large container', async () => {
     render(`<div data-rect="0,0,500,400">${'word '.repeat(40)}<time>10:00</time></div>`);
     const snapshot = prepareDomSnapshot();
     $('time').textContent = '10:01';
@@ -582,14 +586,17 @@ describe('source lookup', () => {
     });
   });
 
-  it.each([
-    ['throws', () => { throw new Error('no'); }],
-    ['returns nothing', () => null],
-    ['returns garbage', () => ({ framework: 'evil', filePath: 'src/a.ts' })],
-  ])('keeps the match when the lookup %s', async (_name, locateSource) => {
-    const match = await lookUp(locateSource);
-    expect(match.tagName).toBe('button');
-    expect(match).not.toHaveProperty('source');
+  it('keeps the match when the lookup throws, returns nothing, or returns garbage', async () => {
+    const badLookups: Array<[string, () => unknown]> = [
+      ['throws', () => { throw new Error('no'); }],
+      ['returns nothing', () => null],
+      ['returns garbage', () => ({ framework: 'evil', filePath: 'src/a.ts' })],
+    ];
+    for (const [label, locateSource] of badLookups) {
+      const match = await lookUp(locateSource);
+      expect(match.tagName, label).toBe('button');
+      expect(match, label).not.toHaveProperty('source');
+    }
   });
 
   it('gives up on a lookup that never answers', async () => {

@@ -15,8 +15,13 @@ const schema: ConfigSchema = {
 const defaults = { url: '', count: 5, on: true, mode: 'a' };
 
 describe('parseConfig', () => {
-  it.each([undefined, null, 'x', 3, [], {}])('returns the defaults for %j', (input) => {
-    expect(parseConfig(schema, input)).toEqual({ config: defaults, errors: {} });
+  it('returns the defaults for missing or non-object inputs', () => {
+    for (const input of [undefined, null, 'x', 3, [], {}]) {
+      expect(parseConfig(schema, input), `input=${JSON.stringify(input)}`).toEqual({
+        config: defaults,
+        errors: {},
+      });
+    }
   });
 
   it('keeps valid values, trims text and drops unknown keys', () => {
@@ -27,26 +32,27 @@ describe('parseConfig', () => {
     });
   });
 
-  it.each([
-    ['count', -1],
-    ['count', 11],
-    ['count', 1.5],
-    ['count', NaN],
-    ['count', '3'],
-    ['on', 'true'],
-    ['mode', 'c'],
-    ['url', 'not a url'],
-    ['url', 'javascript:alert(1)'],
-    ['url', 'https://user:pw@a.example'],
-    ['url', `https://a.example/${'x'.repeat(30)}`],
-    ['url', 7],
-  ])('rejects %s = %j and falls back to the default', (name, value) => {
-    const { config, errors } = parseConfig(schema, { [name]: value });
-    expect(Object.keys(errors)).toEqual([name]);
-    expect(config).toEqual(defaults);
-  });
+  it('rejects invalid field values with fallback defaults and enforces required fields only when told', () => {
+    const invalidCases: Array<[string, unknown]> = [
+      ['count', -1],
+      ['count', 11],
+      ['count', 1.5],
+      ['count', NaN],
+      ['count', '3'],
+      ['on', 'true'],
+      ['mode', 'c'],
+      ['url', 'not a url'],
+      ['url', 'javascript:alert(1)'],
+      ['url', 'https://user:pw@a.example'],
+      ['url', `https://a.example/${'x'.repeat(30)}`],
+      ['url', 7],
+    ];
+    for (const [name, value] of invalidCases) {
+      const { config, errors } = parseConfig(schema, { [name]: value });
+      expect(Object.keys(errors), `${name}=${String(value)}`).toEqual([name]);
+      expect(config, `${name}=${String(value)}`).toEqual(defaults);
+    }
 
-  it('asks for required fields only when told to', () => {
     expect(parseConfig(schema, { url: '  ' }).errors).toEqual({});
     expect(parseConfig(schema, { url: '  ' }, { enforceRequired: true }).errors).toEqual({
       url: '开启这个插件前必须填写',

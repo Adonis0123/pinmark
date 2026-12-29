@@ -41,7 +41,7 @@ describe('image-edit-prompt', () => {
   const plugin = (clipboard = fakeClipboard()) =>
     createImageEditPrompt({ clipboard, pixels: blocked });
 
-  it('copies the prompt and carries the original bytes untouched', async () => {
+  it('copies the prompt with untouched original bytes, or redrawn image when masked', async () => {
     const clipboard = fakeClipboard();
     const compositor = fakeCompositor();
     const host = await hostWith([plugin(clipboard)], compositor);
@@ -55,32 +55,28 @@ describe('image-edit-prompt', () => {
     await host.deliverOutput(prepared);
     expect(clipboard.writeText).toHaveBeenCalledWith(text);
     expect(plugin().outgoing?.(prepared.payload)).toEqual({ kind: 'text', text });
+
+    const masked = await host.prepareOutput('image-edit-prompt', pinned(mediaSession(blobAsset(), [MASK])));
+    const { cleanAsset: redacted } = masked.payload as Bundle;
+    expect(redacted?.kind === 'blob' && (await redacted.blob.text())).toBe('redacted');
   });
 
-  it('sends the redrawn image when there are masks', async () => {
+  it('still gives the text for links, masked links, SVGs, and sessions without annotations', async () => {
     const host = await hostWith([plugin()]);
-    const session = pinned(mediaSession(blobAsset(), [MASK]));
-    const { payload } = await host.prepareOutput('image-edit-prompt', session);
-    const { cleanAsset } = payload as Bundle;
-    expect(cleanAsset?.kind === 'blob' && (await cleanAsset.blob.text())).toBe('redacted');
-  });
+    const cases = [
+      ['a link', linkAsset, [], true],
+      ['a masked link', linkAsset, [MASK], false],
+      ['an SVG', blobAsset(new Uint8Array([60]), 'image/svg+xml'), [], false],
+    ] as const;
+    for (const [name, asset, masks, hasAsset] of cases) {
+      const { payload } = await host.prepareOutput(
+        'image-edit-prompt',
+        pinned(mediaSession(asset, [...masks])),
+      );
+      expect((payload as Bundle).text, name).toContain('换个被子');
+      expect('cleanAsset' in payload, name).toBe(hasAsset);
+    }
 
-  it.each([
-    ['a link', linkAsset, [], true],
-    ['a masked link', linkAsset, [MASK], false],
-    ['an SVG', blobAsset(new Uint8Array([60]), 'image/svg+xml'), [], false],
-  ])('still gives the text for %s', async (_name, asset, masks, hasAsset) => {
-    const host = await hostWith([plugin()]);
-    const { payload } = await host.prepareOutput(
-      'image-edit-prompt',
-      pinned(mediaSession(asset, masks)),
-    );
-    expect((payload as Bundle).text).toContain('换个被子');
-    expect('cleanAsset' in payload).toBe(hasAsset);
-  });
-
-  it('works without annotations', async () => {
-    const host = await hostWith([plugin()]);
     const { payload } = await host.prepareOutput('image-edit-prompt', mediaSession());
     expect((payload as Bundle).text).toContain('Image 1:');
   });
@@ -133,7 +129,7 @@ describe('ai-clipboard-som', () => {
     );
   }
 
-  it('keeps page text inside the fences and out of the user section', async () => {
+  it('keeps page text fenced out of the user section and exports sessions without annotations', async () => {
     const { host } = await setup(undefined);
     const { payload } = await host.prepareOutput('ai-clipboard-som', pageSession());
     const { text } = payload as Bundle;
@@ -150,59 +146,51 @@ describe('ai-clipboard-som', () => {
       '## Environment',
     ]);
     expect(env).toMatch(/```json[\s\S]*PAGE-TITLE[\s\S]*```/);
+
+    const empty = await host.prepareOutput('ai-clipboard-som', setEnvironment(mediaSession(), ENV));
+    expect((empty.payload as Bundle).text).toContain('No annotations');
+    expect((empty.payload as Bundle).text).toContain('## Environment');
+    expect(await (empty.payload as Bundle).annotatedPng?.text()).toBe('annotated');
   });
 
-  it('exports a session without annotations', async () => {
-    const { host } = await setup(undefined);
-    const session = setEnvironment(mediaSession(), ENV);
-    const { payload } = await host.prepareOutput('ai-clipboard-som', session);
-    expect((payload as Bundle).text).toContain('No annotations');
-    expect((payload as Bundle).text).toContain('## Environment');
-    expect(await (payload as Bundle).annotatedPng?.text()).toBe('annotated');
-  });
-
-  it('copies text by default', async () => {
-    const { host, clipboard } = await setup(undefined);
-    const receipt = await host.runOutput('ai-clipboard-som', pinned(mediaSession()));
+  it('copies text by default, previews outgoing per action, and starts writes synchronously', async () => {
+    const def = await setup(undefined);
+    const receipt = await def.host.runOutput('ai-clipboard-som', pinned(mediaSession()));
     expect(receipt).toEqual({ action: 'copy-text' });
-    expect(clipboard.writePng).not.toHaveBeenCalled();
-  });
+    expect(def.clipboard.writePng).not.toHaveBeenCalled();
 
-  it.each([
-    ['copy-text', 'writeText'],
-    ['copy-png', 'writePng'],
-    ['download', 'writeText'],
-  ] as const)('starts "%s" before deliverOutput returns', async (action, method) => {
-    const { host, clipboard } = await setup(action);
-    const prepared = await host.prepareOutput('ai-clipboard-som', pinned(mediaSession()));
-    const work = host.deliverOutput(prepared);
-    expect(clipboard[method]).toHaveBeenCalledTimes(1);
-    await work;
-  });
-
-  it('names what each action sends, for the preview', () => {
     const annotatedPng = new Blob(['png'], { type: 'image/png' });
-    const payload: OutputPayload = { kind: 'bundle', text: 'words', annotatedPng };
+    const sample: OutputPayload = { kind: 'bundle', text: 'words', annotatedPng };
     const outgoing = (action: ClipboardAction) =>
-      createAiClipboardSom({ config: { action } }).outgoing?.(payload);
+      createAiClipboardSom({ config: { action } }).outgoing?.(sample);
     expect(outgoing('copy-text')).toEqual({ kind: 'text', text: 'words' });
     expect(outgoing('copy-png')).toEqual({ kind: 'bundle', text: '', annotatedPng });
-    expect(outgoing('download')).toEqual(payload);
+    expect(outgoing('download')).toEqual(sample);
+
+    for (const [action, method] of [
+      ['copy-text', 'writeText'],
+      ['copy-png', 'writePng'],
+      ['download', 'writeText'],
+    ] as const) {
+      const { host, clipboard } = await setup(action);
+      const prepared = await host.prepareOutput('ai-clipboard-som', pinned(mediaSession()));
+      const work = host.deliverOutput(prepared);
+      expect(clipboard[method], action).toHaveBeenCalledTimes(1);
+      await work;
+    }
   });
 
-  it('downloads the image and names the file in the copied text', async () => {
-    const { host, clipboard, saveFile } = await setup('download');
-    const prepared = await host.prepareOutput('ai-clipboard-som', pinned(mediaSession()));
-    expect(await host.deliverOutput(prepared)).toEqual({ action: 'download', filename: NAME });
+  it('downloads the image naming the file in text, and delivers redrawn image when masked', async () => {
+    const dl = await setup('download');
+    const prepared = await dl.host.prepareOutput('ai-clipboard-som', pinned(mediaSession()));
+    expect(await dl.host.deliverOutput(prepared)).toEqual({ action: 'download', filename: NAME });
     const { text, annotatedPng } = prepared.payload as Bundle;
-    expect(saveFile).toHaveBeenCalledWith(annotatedPng, NAME);
-    expect(clipboard.writeText).toHaveBeenCalledWith(`${text}\n\nImage file: ${NAME}`);
-  });
+    expect(dl.saveFile).toHaveBeenCalledWith(annotatedPng, NAME);
+    expect(dl.clipboard.writeText).toHaveBeenCalledWith(`${text}\n\nImage file: ${NAME}`);
 
-  it('delivers the redrawn image when there are masks', async () => {
-    const { host, clipboard } = await setup('copy-png');
-    await host.runOutput('ai-clipboard-som', pinned(mediaSession(blobAsset(), [MASK])));
-    expect(await (await clipboard.writePng.mock.calls[0]![0]).text()).toBe('annotated');
+    const masked = await setup('copy-png');
+    await masked.host.runOutput('ai-clipboard-som', pinned(mediaSession(blobAsset(), [MASK])));
+    expect(await (await masked.clipboard.writePng.mock.calls[0]![0]).text()).toBe('annotated');
   });
 
   it('copies the text of a linked image but refuses its picture, with a reason', async () => {
@@ -221,17 +209,17 @@ describe('ai-clipboard-som', () => {
     }
   });
 
-  it.each(['copy-text', 'copy-png', 'download'] as const)(
-    'reports a failing "%s" as an output error',
-    async (action) => {
+  it('reports failing copy-text, copy-png, and download actions as output errors', async () => {
+    for (const action of ['copy-text', 'copy-png', 'download'] as const) {
       const { host, clipboard } = await setup(action);
       clipboard.writeText.mockRejectedValue(new Error('denied'));
       clipboard.writePng.mockRejectedValue(new Error('denied'));
       await expect(
         host.runOutput('ai-clipboard-som', pinned(mediaSession())),
+        action,
       ).rejects.toMatchObject({ code: 'OUTPUT', cause: { code: 'OUTPUT' } });
-    },
-  );
+    }
+  });
 
   it('stops when aborted while drawing', async () => {
     const controller = new AbortController();
@@ -256,18 +244,16 @@ describe('screenshot-export', () => {
     return { host: await hostWith([plugin], compositor), clipboard, saveFile, compositor };
   }
 
-  it('copies the untouched PNG of a session without annotations', async () => {
-    const { host, clipboard, compositor } = await setup();
-    const prepared = await host.prepareOutput('screenshot-export', mediaSession());
+  it('copies untouched PNG by default, downloads when configured, and lets chooseAction win', async () => {
+    const copy = await setup();
+    const prepared = await copy.host.prepareOutput('screenshot-export', mediaSession());
     expect(prepared.payload).toMatchObject({ kind: 'image', filename: NAME });
-    const work = host.deliverOutput(prepared);
-    expect(clipboard.writePng).toHaveBeenCalledTimes(1);
+    const work = copy.host.deliverOutput(prepared);
+    expect(copy.clipboard.writePng).toHaveBeenCalledTimes(1);
     expect(await work).toEqual({ action: 'copy-png' });
-    expect(await bytesOf(await clipboard.writePng.mock.calls[0]![0])).toEqual([...PNG_BYTES]);
-    expect(compositor.crop).not.toHaveBeenCalled();
-  });
+    expect(await bytesOf(await copy.clipboard.writePng.mock.calls[0]![0])).toEqual([...PNG_BYTES]);
+    expect(copy.compositor.crop).not.toHaveBeenCalled();
 
-  it('downloads when configured, and the UI choice wins', async () => {
     const config = { action: 'download' };
     const first = await setup({ config });
     expect(await first.host.runOutput('screenshot-export', mediaSession())).toEqual({
@@ -280,14 +266,14 @@ describe('screenshot-export', () => {
     expect(second.clipboard.writePng).toHaveBeenCalled();
   });
 
-  it('turns other formats into PNG', async () => {
-    const { host, clipboard, compositor } = await setup();
-    await host.runOutput('screenshot-export', mediaSession(blobAsset(JPEG_BYTES, 'image/jpeg')));
-    expect(compositor.crop.mock.calls[0]?.[0]).toMatchObject({ region: { x: 0, y: 0, w: 100, h: 100 } });
-    expect((await clipboard.writePng.mock.calls[0]![0]).type).toBe('image/png');
-  });
+  it('converts non-PNG formats to PNG and crops only for a single selected box', async () => {
+    const jpegRun = await setup();
+    await jpegRun.host.runOutput('screenshot-export', mediaSession(blobAsset(JPEG_BYTES, 'image/jpeg')));
+    expect(jpegRun.compositor.crop.mock.calls[0]?.[0]).toMatchObject({
+      region: { x: 0, y: 0, w: 100, h: 100 },
+    });
+    expect((await jpegRun.clipboard.writePng.mock.calls[0]![0]).type).toBe('image/png');
 
-  it('crops to the only box, given alone or picked by id, and to nothing else', async () => {
     const region = { x: 10, y: 20, w: 30, h: 40 };
     const box1 = { shape: { kind: 'box', bboxPct: region }, comment: '' } as const;
     const framed = await setup();
@@ -317,21 +303,23 @@ describe('screenshot-export', () => {
     });
   });
 
-  it.each(['copy-png', 'download'])('reports a failing "%s" as an output error', async (action) => {
-    const { host, clipboard, saveFile } = await setup({ chooseAction: () => action });
-    clipboard.writePng.mockRejectedValue(new Error('denied'));
-    saveFile.mockImplementation(() => {
-      throw new Error('blocked');
-    });
-    await expect(host.runOutput('screenshot-export', mediaSession())).rejects.toMatchObject({
-      code: 'OUTPUT',
-      cause: { code: 'OUTPUT', pluginId: 'screenshot-export' },
-    });
+  it('reports failing copy-png and download actions as output errors', async () => {
+    for (const action of ['copy-png', 'download']) {
+      const { host, clipboard, saveFile } = await setup({ chooseAction: () => action });
+      clipboard.writePng.mockRejectedValue(new Error('denied'));
+      saveFile.mockImplementation(() => {
+        throw new Error('blocked');
+      });
+      await expect(host.runOutput('screenshot-export', mediaSession()), action).rejects.toMatchObject({
+        code: 'OUTPUT',
+        cause: { code: 'OUTPUT', pluginId: 'screenshot-export' },
+      });
+    }
   });
 });
 
 describe('createBrowserClipboard', () => {
-  it('passes a pending image straight to ClipboardItem in the same task', async () => {
+  it('passes a pending image synchronously to ClipboardItem and times out unsettled writes', async () => {
     const items: unknown[] = [];
     const write = vi.fn(async () => undefined);
     vi.stubGlobal('ClipboardItem', class { constructor(data: unknown) { items.push(data); } });
@@ -341,6 +329,10 @@ describe('createBrowserClipboard', () => {
     expect(write).toHaveBeenCalledTimes(1);
     expect(items).toEqual([{ 'image/png': png }]);
     expect((items[0] as Record<string, unknown>)['image/png']).toBe(png);
+
+    const writeText = () => new Promise<void>(() => undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    await expect(createBrowserClipboard(5).writeText('x')).rejects.toThrow('timed out');
   });
 
   it('still saves the image where the page has no clipboard', async () => {
@@ -353,16 +345,10 @@ describe('createBrowserClipboard', () => {
     });
     expect(saveFile).toHaveBeenCalledTimes(1);
   });
-
-  it('gives up on a write that never settles', async () => {
-    const writeText = () => new Promise<void>(() => undefined);
-    vi.stubGlobal('navigator', { clipboard: { writeText } });
-    await expect(createBrowserClipboard(5).writeText('x')).rejects.toThrow('timed out');
-  });
 });
 
 describe('what the outputs say about their delivery', () => {
-  it('follows the action that would run now', () => {
+  it('tracks live chooseAction, configured action (even across spread), and webhook origin', () => {
     let action: ClipboardAction | undefined;
     const chooseAction = () => action;
     const som = createAiClipboardSom({ chooseAction });
@@ -373,9 +359,7 @@ describe('what the outputs say about their delivery', () => {
     expect(said()).toEqual(['clipboard-and-download', 'download']);
     action = 'copy-png';
     expect(said()).toEqual(['clipboard', 'clipboard']);
-  });
 
-  it('follows the configured action, a copied object keeps it, and the webhook names its host', () => {
     const config = { action: 'download' };
     expect({ ...createAiClipboardSom({ config }) }.delivery?.()).toBe('clipboard-and-download');
     expect({ ...createScreenshotExport({ config }) }.delivery?.()).toBe('download');
@@ -406,20 +390,17 @@ describe('a picture that was read but could not be drawn', () => {
     return { payload, preview: () => plugins[id].outgoing!(payload) };
   };
 
-  it.each(['ai-clipboard-som', 'image-edit-prompt'] as const)(
-    '%s: stops the preview, keeps the text for a plain copy, and works again after that',
-    async (id) => {
+  it('blocks preview on draw failure while allowing text recovery, and only degrades webhook on refusal', async () => {
+    for (const id of ['ai-clipboard-som', 'image-edit-prompt'] as const) {
       for (const asset of [linkAsset, blobAsset()]) {
         const { payload, preview } = await shown(id, failing(), asset);
-        expect((payload as Bundle).text).toContain('换个被子');
-        expect(preview).toThrow('could not be drawn');
+        expect((payload as Bundle).text, `${id} ${asset.kind}`).toContain('换个被子');
+        expect(preview, `${id} ${asset.kind}`).toThrow('could not be drawn');
       }
       // The site refuses the pixels: text alone is the best there is.
-      expect((await shown(id)).preview()).toMatchObject({ kind: 'text' });
-    },
-  );
+      expect((await shown(id)).preview(), `${id} refusal`).toMatchObject({ kind: 'text' });
+    }
 
-  it('webhook-multipart: sends the text alone only when the site refuses the pixels', async () => {
     const config = { url: 'https://hooks.example.com/x' };
     const webhook = createWebhookMultipart({ config, pixels: blocked });
     const session = pinned(mediaSession(linkAsset));

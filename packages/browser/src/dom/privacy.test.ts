@@ -25,36 +25,67 @@ beforeEach(installLayout);
 afterEach(() => vi.restoreAllMocks());
 
 describe('privacy predicates', () => {
-  it.each([
-    '<input type="password">',
-    '<input type="text" autocomplete="current-password">',
-    '<input type="text" autocomplete="new-password">',
-    '<input autocomplete="cc-number">',
-    '<input name="cardNumber">',
-    '<input inputmode="numeric" maxlength="16">',
-  ])('classifies %s as sensitive field and private element', (html) => {
-    render(html);
-    const el = document.body.firstElementChild!;
-    expect(isSensitiveField(el)).toBe(true);
-    expect(isPrivateElement(el)).toBe(true);
-  });
+  it('classifies sensitive form fields, private markers, and ordinary elements from markup', () => {
+    const sensitiveCases = [
+      '<input type="password">',
+      '<input type="text" autocomplete="current-password">',
+      '<input type="text" autocomplete="new-password">',
+      '<input autocomplete="cc-number">',
+      '<input name="cardNumber">',
+      '<input inputmode="numeric" maxlength="16">',
+    ];
+    for (const html of sensitiveCases) {
+      render(html);
+      const el = document.body.firstElementChild!;
+      expect(isSensitiveField(el), html).toBe(true);
+      expect(isPrivateElement(el), html).toBe(true);
+    }
 
-  it.each([
-    '<div data-private>secret</div>',
-    '<div data-sensitive>secret</div>',
-    '<span class="label rr-mask">secret</span>',
-  ])('classifies %s as private element but not a sensitive form field', (html) => {
-    render(html);
-    const el = document.body.firstElementChild!;
-    expect(isSensitiveField(el)).toBe(false);
-    expect(isPrivateElement(el)).toBe(true);
-  });
+    const privateOnlyCases = [
+      '<div data-private>secret</div>',
+      '<div data-sensitive>secret</div>',
+      '<span class="label rr-mask">secret</span>',
+    ];
+    for (const html of privateOnlyCases) {
+      render(html);
+      const el = document.body.firstElementChild!;
+      expect(isSensitiveField(el), html).toBe(false);
+      expect(isPrivateElement(el), html).toBe(true);
+    }
 
-  it('returns false for ordinary elements', () => {
     render('<input type="email" autocomplete="email"><div>Public</div>');
     expect(isSensitiveField($('input'))).toBe(false);
     expect(isPrivateElement($('input'))).toBe(false);
     expect(isPrivateElement($('div'))).toBe(false);
+  });
+
+  it('never reads .value on inputs during isSensitiveField, isPrivateElement, or prepareDomSnapshot', () => {
+    render(`
+      <input id="pw" type="password" aria-label="Secret password" data-rect="0,0,100,40">
+      <input id="card" name="cardNumber" aria-label="Card number" data-rect="0,50,100,40">
+      <input id="cc" type="text" autocomplete="cc-number" data-rect="0,100,100,40">
+      <input id="num" inputmode="numeric" maxlength="16" data-rect="0,150,100,40">
+      <input id="priv" type="text" data-private aria-label="Private" data-rect="0,200,100,40">
+      <input id="plain" type="text" name="username" data-rect="0,250,100,40">
+    `);
+    const valueGetter = vi.fn(() => {
+      throw new Error('value read');
+    });
+    const inputs = [...document.querySelectorAll('input')];
+    for (const input of inputs) {
+      Object.defineProperty(input, 'value', { get: valueGetter, configurable: true });
+    }
+
+    for (const input of inputs) {
+      const expectSensitive = !['priv', 'plain'].includes(input.id);
+      const expectPrivate = input.id !== 'plain';
+      expect(isSensitiveField(input), input.id).toBe(expectSensitive);
+      expect(isPrivateElement(input), input.id).toBe(expectPrivate);
+    }
+
+    const { sensitiveRects } = prepareDomSnapshot();
+    expect(sensitiveRects).toHaveLength(5);
+    expect(valueGetter).not.toHaveBeenCalled();
   });
 });
 
@@ -72,16 +103,28 @@ describe('privacy markers and contenteditable', () => {
     ]);
   });
 
-  it.each([
-    '<div data-sensitive data-rect="0,0,400,200"><p aria-label="Secret" class="secret" data-rect="0,0,400,200">Top Secret</p></div>',
-    '<div class="rr-mask" data-rect="0,0,400,200"><p aria-label="Secret" class="secret" data-rect="0,0,400,200">Top Secret</p></div>',
-    '<input type="password" aria-label="Secret password" class="secret" data-rect="0,0,400,200">',
-  ])('never leaks private content from %s', async (html) => {
-    render(html);
-    const match = matchOf(await resolveDomAt(pin(10, 10), prepareDomSnapshot()));
-    expect(JSON.stringify(match).toLowerCase()).not.toContain('secret');
-    expect(match.textSnippet).toBeUndefined();
-    expect(match.ariaLabel).toBeUndefined();
+  it('never leaks private content from [data-sensitive], .rr-mask, or password inputs', async () => {
+    const cases = [
+      '<div data-sensitive data-rect="0,0,400,200"><p id="secret-id" data-testid="secret-tid" role="textbox" aria-label="Secret" aria-expanded="true" class="secret" data-rect="0,0,400,200">Top Secret</p></div>',
+      '<div class="rr-mask" data-rect="0,0,400,200"><p id="secret-id" data-testid="secret-tid" role="textbox" aria-label="Secret" aria-expanded="true" class="secret" data-rect="0,0,400,200">Top Secret</p></div>',
+      '<input type="password" id="secret-id" data-testid="secret-tid" role="textbox" aria-label="Secret password" required class="secret" data-rect="0,0,400,200">',
+    ];
+    for (const html of cases) {
+      render(html);
+      const target = document.querySelector('p, input')!;
+      expect(new ElementReader().facts(target), html).toEqual({
+        text: '',
+        fingerprint: '',
+        isPrivate: true,
+      });
+      const match = matchOf(await resolveDomAt(pin(10, 10), prepareDomSnapshot()));
+      expect(JSON.stringify(match).toLowerCase(), html).not.toContain('secret');
+      expect(match.textSnippet, html).toBeUndefined();
+      expect(match.ariaLabel, html).toBeUndefined();
+      expect(match.testId, html).toBeUndefined();
+      expect(match.role, html).toBeUndefined();
+      expect(match.interactiveState, html).toBeUndefined();
+    }
   });
 
   it('skips [data-sensitive] and .rr-mask children inside visible container text', async () => {
@@ -106,10 +149,15 @@ describe('privacy markers and contenteditable', () => {
 
   it('detects private ancestors across shadow boundaries', () => {
     render('<x-vault data-sensitive data-rect="0,0,200,50"></x-vault>');
-    const shadow = attachShadow($('x-vault'), '<p data-rect="0,0,200,50">Hidden token</p>');
-    const facts = new ElementReader().facts($('p', shadow));
-    expect(facts.isPrivate).toBe(true);
-    expect(facts.text).toBe('');
+    const shadow = attachShadow(
+      $('x-vault'),
+      '<p id="vault-secret" data-testid="vault-tid" role="status" data-rect="0,0,200,50">Hidden token</p>',
+    );
+    expect(new ElementReader().facts($('p', shadow))).toEqual({
+      text: '',
+      fingerprint: '',
+      isPrivate: true,
+    });
   });
 });
 
@@ -171,34 +219,37 @@ describe('redact-before-truncate and echoesValue', () => {
 });
 
 describe('generated-ID filtering', () => {
-  it.each([
-    ':r0:',
-    ':r1a:',
-    ':R2:',
-    '«r0»',
-    '«R12»',
-    'radix-:r1:',
-    'radix-menu',
-    'mui-123',
-    'mui-p-45',
-    'headlessui-menu-button-1',
-    'rc_select_0',
-    'rc-tabs-0-tab-1',
-    '550e8400-e29b-41d4-a716-446655440000',
-    'btn-deadbeef',
-    'panel-a1b2c3',
-    'item-123456',
-    '',
-  ])('filters generated id %j', (id) => {
-    expect(isGeneratedId(id)).toBe(true);
+  it('filters framework-generated, UUID, hex, random-suffix, and empty IDs', () => {
+    const generated = [
+      ':r0:',
+      ':r1a:',
+      ':R2:',
+      '«r0»',
+      '«R12»',
+      'radix-:r1:',
+      'radix-menu',
+      'mui-123',
+      'mui-p-45',
+      'headlessui-menu-button-1',
+      'rc_select_0',
+      'rc-tabs-0-tab-1',
+      '550e8400-e29b-41d4-a716-446655440000',
+      'btn-deadbeef',
+      'panel-a1b2c3',
+      'item-123456',
+      '',
+    ];
+    for (const id of generated) {
+      expect(isGeneratedId(id), JSON.stringify(id)).toBe(true);
+    }
   });
 
-  it.each(['menu', 'save', 'checkout-button', 'user-profile', 'step-2', 'nav_bar', 'tab-1'])(
-    'keeps semantic id %j',
-    (id) => {
-      expect(isGeneratedId(id)).toBe(false);
-    },
-  );
+  it('keeps semantic IDs', () => {
+    const semantic = ['menu', 'save', 'checkout-button', 'user-profile', 'step-2', 'nav_bar', 'tab-1'];
+    for (const id of semantic) {
+      expect(isGeneratedId(id), JSON.stringify(id)).toBe(false);
+    }
+  });
 
   it('skips generated IDs in live and recorded selectors while keeping semantic IDs', async () => {
     render(`
@@ -285,13 +336,11 @@ describe('arrow DOM resolution', () => {
     `);
   });
 
-  it('samples fromPct in resolveDomAt for arrow shapes', async () => {
-    const match = matchOf(await resolveDomAt(arrow, prepareDomSnapshot()));
-    expect(match).toMatchObject({ tagName: 'button', cssSelector: '#start-btn', confidence: 'high' });
-  });
-
-  it('resolves both endpoints in resolveArrowEnds with a single overlay hide and source lookup', async () => {
+  it('samples fromPct in resolveDomAt and resolves both endpoints in resolveArrowEnds with a single overlay hide', async () => {
     const snapshot = prepareDomSnapshot();
+    const startMatch = matchOf(await resolveDomAt(arrow, snapshot));
+    expect(startMatch).toMatchObject({ tagName: 'button', cssSelector: '#start-btn', confidence: 'high' });
+
     const withOverlayHidden = vi.fn(<T>(fn: () => T) => fn());
     const locateSource = vi.fn((el: Element) => ({
       framework: 'react',

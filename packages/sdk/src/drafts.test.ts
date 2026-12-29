@@ -108,7 +108,7 @@ describe('leaving with unsent annotations', () => {
   const canvas: Media = { mediaType: 'canvas' };
 
   async function asks(run: () => unknown): Promise<boolean> {
-    void run();
+    const done = run();
     await vi.waitFor(() => expect(layers()[0]?.shadowRoot?.querySelector('.surface')).toBeTruthy());
     addPin();
     pressEscape();
@@ -116,36 +116,41 @@ describe('leaving with unsent annotations', () => {
     const asked = layers().length > 0 && !discard().hidden;
     if (asked) discard().click();
     await vi.waitFor(() => expect(layers()).toHaveLength(0));
+    await Promise.resolve(done);
     return asked;
   }
 
-  it.each<[string, Media, CreateAnnotatorOptions, boolean]>([
-    ['nothing is kept', linked, {}, true],
-    ['the image has an address', linked, { history: true }, false],
-    ['the address has a query', signed, { history: true }, false],
-    ['a canvas or file has no address', canvas, { history: true }, true],
-    ['a video rarely stops at the same moment', { ...linked, mediaType: 'video' }, { history: true }, true],
-    ['the host names the canvas', canvas, { history: true, scopeKey: 'mine' }, false],
-    ['the host decides', canvas, { confirmClose: false }, false],
-    ['the host decides against history', linked, { history: true, confirmClose: true }, true],
-  ])('annotate, %s', async (_name, media, options, expected) => {
-    plugins = [capturing(media), store().plugin];
-    expect(await asks(() => annotate(new Image(), options))).toBe(expected);
-  });
+  it('annotate confirms close based on history, media identity, custom plugins, and explicit overrides', async () => {
+    const cases: Array<[string, Media, CreateAnnotatorOptions, boolean]> = [
+      ['nothing is kept', linked, {}, true],
+      ['the image has an address', linked, { history: true }, false],
+      ['the address has a query', signed, { history: true }, false],
+      ['a canvas or file has no address', canvas, { history: true }, true],
+      ['a video rarely stops at the same moment', { ...linked, mediaType: 'video' }, { history: true }, true],
+      ['the host names the canvas', canvas, { history: true, scopeKey: 'mine' }, false],
+      ['the host decides', canvas, { confirmClose: false }, false],
+      ['the host decides against history', linked, { history: true, confirmClose: true }, true],
+    ];
+    for (const [name, media, options, expected] of cases) {
+      plugins = [capturing(media), store().plugin];
+      expect(await asks(() => annotate(new Image(), options)), name).toBe(expected);
+    }
 
-  it('annotate asks with plugins of the host, whose store may die with the call', async () => {
     const own = [capturing(linked), store().plugin];
-    expect(await asks(() => annotate(new Image(), { plugins: own, history: true }))).toBe(true);
+    expect(await asks(() => annotate(new Image(), { plugins: own, history: true })), 'host plugins').toBe(true);
   });
 
-  it.each<[string, Media, boolean]>([
-    ['an address', linked, false],
-    ['no address', canvas, true],
-  ])('a reused annotator, %s', async (_name, media, expected) => {
-    plugins = [capturing(media), store().plugin];
-    const annotator = createAnnotator();
-    expect(await asks(() => annotator.open(new Image()))).toBe(expected);
-    await annotator.destroy();
+  it('a reused annotator confirms close only when media has no restorable address', async () => {
+    const cases: Array<[string, Media, boolean]> = [
+      ['an address', linked, false],
+      ['no address', canvas, true],
+    ];
+    for (const [name, media, expected] of cases) {
+      plugins = [capturing(media), store().plugin];
+      const annotator = createAnnotator();
+      expect(await asks(() => annotator.open(new Image())), name).toBe(expected);
+      await annotator.destroy();
+    }
   });
 });
 
@@ -199,7 +204,7 @@ describe('leaving without any storage plugin', () => {
 });
 
 describe('expired records', () => {
-  it('are deleted on every opening, without any edit', async () => {
+  it('are purged on every opening and do not block annotating when purge fails', async () => {
     const { plugin } = store();
     const annotator = createAnnotator({ plugins: [capturing({}), plugin] });
     expect(plugin.purgeExpired).not.toHaveBeenCalled();
@@ -208,17 +213,15 @@ describe('expired records', () => {
     await annotator.open(new Image());
     expect(plugin.purgeExpired).toHaveBeenCalledTimes(2);
     await annotator.destroy();
-  });
 
-  it('do not keep the user from annotating when deleting fails', async () => {
-    const { plugin } = store();
-    plugin.purgeExpired.mockRejectedValue(new Error('disk'));
+    const failing = store().plugin;
+    failing.purgeExpired.mockRejectedValue(new Error('disk'));
     const onWarning = vi.fn();
-    const annotator = createAnnotator({ plugins: [capturing({}), plugin], onWarning });
-    await annotator.open(new Image());
+    const resilient = createAnnotator({ plugins: [capturing({}), failing], onWarning });
+    await resilient.open(new Image());
     expect(root().querySelector('.surface')).not.toBeNull();
     await vi.waitFor(() => expect(onWarning).toHaveBeenCalledTimes(1));
-    await annotator.destroy();
+    await resilient.destroy();
   });
 });
 
@@ -248,30 +251,33 @@ describe('a target that wraps an element', () => {
 });
 
 describe('the example of the README for own plugins', () => {
-  it.each([
-    ['named in the options', { outputs: { send: 'my-output' } }],
-    ['the only one', {}],
-    ['another one is named by mistake', { outputs: { send: 'my-ouput' } }],
-  ])('sends through an output with any id, %s', async (_name, roles) => {
-    const deliver = vi.fn(async () => undefined);
-    const output = {
-      id: 'my-output',
-      kind: 'output' as const,
-      label: 'Mine',
-      supports: ['sdk' as const],
-      format: async () => ({ kind: 'text' as const, text: 'mine' }),
-      deliver,
-    };
-    const annotator = createAnnotator({
-      plugins: [capturing({}), output, store().plugin],
-      ...roles,
-    });
-    await annotator.open(new Image());
-    addPin();
-    button('Send')!.click();
-    await vi.waitFor(() => expect(button('Send now')?.disabled).toBe(false));
-    button('Send now')!.click();
-    await vi.waitFor(() => expect(deliver).toHaveBeenCalledTimes(1));
-    await annotator.destroy();
+  it('sends through an output with any id across named, omitted, or mistyped outputs role', async () => {
+    const cases: Array<[string, Pick<CreateAnnotatorOptions, 'outputs'>]> = [
+      ['named in the options', { outputs: { send: 'my-output' } }],
+      ['the only one', {}],
+      ['another one is named by mistake', { outputs: { send: 'my-ouput' } }],
+    ];
+    for (const [name, roles] of cases) {
+      const deliver = vi.fn(async () => undefined);
+      const output = {
+        id: 'my-output',
+        kind: 'output' as const,
+        label: 'Mine',
+        supports: ['sdk' as const],
+        format: async () => ({ kind: 'text' as const, text: 'mine' }),
+        deliver,
+      };
+      const annotator = createAnnotator({
+        plugins: [capturing({}), output, store().plugin],
+        ...roles,
+      });
+      await annotator.open(new Image());
+      addPin();
+      button('Send')!.click();
+      await vi.waitFor(() => expect(button('Send now')?.disabled).toBe(false));
+      button('Send now')!.click();
+      await vi.waitFor(() => expect(deliver, name).toHaveBeenCalledTimes(1));
+      await annotator.destroy();
+    }
   });
 });

@@ -58,33 +58,28 @@ const asset = (blob: Blob, mime: string): ImageAsset => ({
 });
 
 describe('wordingFor', () => {
-  it('says "Send" for an output that declares nothing or something unknown', () => {
+  it('defaults to "Send" for unknown/sendsTo and never claims to send for local deliveries', () => {
     expect(wordingFor(undefined)).toMatchObject({ action: 'Send', confirm: 'Send now', done: 'Sent' });
     expect(wordingFor('fax' as OutputDelivery)).toBe(wordingFor(undefined));
     expect(wordingFor({ sendsTo: 'https://a.example' })).toBe(wordingFor(undefined));
-  });
 
-  it.each(['clipboard', 'download', 'clipboard-and-download'] as const)(
-    'never claims to send for "%s"',
-    (delivery) => {
+    for (const delivery of ['clipboard', 'download', 'clipboard-and-download'] as const) {
       const said = Object.values(wordingFor(delivery)).map((words) =>
         typeof words === 'function' ? words('x') : words,
       );
-      expect(said.join(' ')).not.toMatch(/sen[dt]/i);
-    },
-  );
+      expect(said.join(' '), delivery).not.toMatch(/sen[dt]/i);
+    }
+  });
 });
 
 describe('recipientOf', () => {
-  it('shows scheme and host, whatever else the address holds', () => {
+  it('shows scheme and host for http(s) addresses and is empty otherwise', () => {
     const sendsTo = 'https://me:secret@hooks.example.com:8443/secret?key=secret#secret';
     expect(recipientOf({ sendsTo })).toBe('https://hooks.example.com:8443');
     expect(recipientOf({ sendsTo: 'http://localhost:9/x' })).toBe('http://localhost:9');
-  });
 
-  it('is empty without a web address', () => {
-    for (const sendsTo of ['', 'secret', 'data:text/plain,secret', 'javascript:secret']) {
-      expect(recipientOf({ sendsTo })).toBeUndefined();
+    for (const bad of ['', 'secret', 'data:text/plain,secret', 'javascript:secret']) {
+      expect(recipientOf({ sendsTo: bad }), bad).toBeUndefined();
     }
     expect(recipientOf('clipboard')).toBeUndefined();
     expect(recipientOf(undefined)).toBeUndefined();
@@ -92,27 +87,28 @@ describe('recipientOf', () => {
 });
 
 describe('pictureLeftBehind', () => {
-  it('finds the very blob that was prepared, the numbered one first', () => {
+  it('picks the numbered blob first and preserves original image MIME from blob or asset', () => {
     const both = bundle({ annotatedPng: png, cleanAsset: asset(jpeg, 'image/jpeg') });
     const picture = pictureLeftBehind(both, words)!;
     expect(picture.blob).toBe(png);
     expect(picture).toMatchObject({ mime: 'image/png', numbered: true });
-  });
 
-  it('keeps the type of an original image, also when only the asset knows it', () => {
     const typed = pictureLeftBehind(bundle({ cleanAsset: asset(jpeg, 'image/jpeg') }), words);
     expect(typed).toEqual({ blob: jpeg, mime: 'image/jpeg', numbered: false });
     const bare = new Blob(['jpeg']);
     expect(pictureLeftBehind(bundle({ cleanAsset: asset(bare, 'image/webp') }), words)?.mime).toBe('image/webp');
   });
 
-  it.each<[string, OutputPayload, OutputPayload]>([
-    ['the picture goes along', bundle({ annotatedPng: png }), bundle({ annotatedPng: png })],
-    ['there is none', bundle(), words],
-    ['its pixels cannot be read', bundle({ cleanAsset: { kind: 'url', url: 'https://cdn.example/a.png', reason: 'cors' } }), words],
-    ['the output is plain text', words, words],
-  ])('is null when %s', (_name, payload, outgoing) => {
-    expect(pictureLeftBehind(payload, outgoing)).toBeNull();
+  it('is null when the picture already goes along, is absent, unreadable, or plain text', () => {
+    const cases: Array<[string, OutputPayload, OutputPayload]> = [
+      ['the picture goes along', bundle({ annotatedPng: png }), bundle({ annotatedPng: png })],
+      ['there is none', bundle(), words],
+      ['its pixels cannot be read', bundle({ cleanAsset: { kind: 'url', url: 'https://cdn.example/a.png', reason: 'cors' } }), words],
+      ['the output is plain text', words, words],
+    ];
+    for (const [label, payload, outgoing] of cases) {
+      expect(pictureLeftBehind(payload, outgoing), label).toBeNull();
+    }
   });
 
   it('does not take a reference image for the picture', () => {
@@ -137,18 +133,16 @@ describe('describeError for a failed delivery', () => {
     expect(describeError(error, { delivery: 'download' })).toContain('Downloading failed (503)');
   });
 
-  it('gives a way out when there is no clipboard, but only to outputs that need one', () => {
+  it('explains missing or refused clipboard access only for clipboard outputs', () => {
     setClipboard(undefined);
     const error = failed(new TypeError("reading 'writeText'"));
     expect(describeError(error, { delivery: 'clipboard' })).toMatch(/cannot use the clipboard.*Export/);
     expect(describeError(error, { delivery: 'clipboard' })).not.toContain('writeText');
     expect(describeError(error)).toContain('Sending failed');
-  });
 
-  it('explains a refused clipboard instead of quoting the browser', () => {
     setClipboard({});
-    const error = failed(new DOMException('Write permission denied.', 'NotAllowedError'));
-    expect(describeError(error, { delivery: 'clipboard' })).toContain('blocked clipboard access');
+    const refused = failed(new DOMException('Write permission denied.', 'NotAllowedError'));
+    expect(describeError(refused, { delivery: 'clipboard' })).toContain('blocked clipboard access');
   });
 });
 
@@ -197,32 +191,28 @@ describe('words of a plugin', () => {
   const worded = (cause?: unknown) =>
     Object.assign(new OutputError(words.en, 'p', 'deliver', { cause }), { wordings: words });
 
-  it('are shown in the language of the layer', () => {
+  it('uses layer language and overrides English causes only in non-English layers', () => {
     expect(describeError(worded())).toBe(
       'Sending failed (The text could not be copied). Your annotations are kept, try again.',
     );
     expect(messages.describeError(worded(), ZH)).toBe('发送失败（文字没有写进剪贴板）。标注都还在，请重试。');
-  });
 
-  it('are better than an English cause, but only where that would be the wrong language', () => {
     const error = worded(new TypeError('Failed to fetch'));
     expect(describeError(error)).toContain('(Failed to fetch)');
     expect(messages.describeError(error, ZH)).toContain('（文字没有写进剪贴板）');
   });
 
-  it('leave the message of a host app as it is', () => {
+  it('preserves host app messages and localizes outOfReach wordings', () => {
     const error = new OutputError('x', 'p', 'deliver', { cause: new Error('Ticket 7 is closed') });
     expect(messages.describeError(error, ZH)).toContain('（Ticket 7 is closed）');
-  });
 
-  it('name why a picture is out of reach', () => {
     const wordings = { en: 'The image is gone', zh: '服务器上已经没有这张图' };
-    const error = Object.assign(new Error(wordings.en), {
+    const reqErr = Object.assign(new Error(wordings.en), {
       name: 'ImageRequestError',
       canRetry: false,
       wordings,
     });
-    expect(messages.outOfReach(error, ZH)).toEqual({
+    expect(messages.outOfReach(reqErr, ZH)).toEqual({
       reason: '服务器上已经没有这张图',
       text: '服务器上已经没有这张图。“复制文字”还能用。',
     });
@@ -243,11 +233,13 @@ describe('textSources', () => {
     expect(textSources(all, { send: prompt.id, screenshot })[0]).toBe(prompt.id);
   });
 
-  it.each([shot.id, webhook.id])('never asks "%s", even when a host names it', (id) => {
-    expect(textSources([shot, webhook, prompt, som], { text: id, send: id, screenshot })).toEqual([som.id, prompt.id]);
-  });
-
-  it('is empty when nothing can give text', () => {
+  it('skips screenshot and network outputs and returns empty when none can give text', () => {
+    for (const id of [shot.id, webhook.id]) {
+      expect(textSources([shot, webhook, prompt, som], { text: id, send: id, screenshot }), id).toEqual([
+        som.id,
+        prompt.id,
+      ]);
+    }
     expect(textSources([shot, webhook], { send: shot.id, screenshot })).toEqual([]);
     expect(textSources([], {})).toEqual([]);
   });
@@ -269,16 +261,13 @@ const oneItem = () => addItem(emptySession(), { shape, comment: 'one' });
 describe('missingFrom', () => {
   const image: OutputPayload = { kind: 'image', filename: 'a.png', image: asset(png, 'image/png') };
   const pictureOnly = bundle({ text: '', annotatedPng: png });
-
-  it('misses the comments in a picture, numbered or not', () => {
-    expect(missingFrom(image, oneItem())).toEqual({ what: 'annotations' });
-    expect(missingFrom(pictureOnly, oneItem())).toEqual({ what: 'annotations' });
-  });
-
   const LINE = '1. (x: 5%, y: 5%) one';
   const upload = (metadata: Record<string, unknown>): OutputPayload => ({ kind: 'multipart', metadata, files: [] });
 
-  it('misses nothing when every comment goes along as its line, or there are none', () => {
+  it('flags picture-only payloads with annotations, and passes complete or empty sessions', () => {
+    expect(missingFrom(image, oneItem())).toEqual({ what: 'annotations' });
+    expect(missingFrom(pictureOnly, oneItem())).toEqual({ what: 'annotations' });
+
     const text = `Intro\n${LINE}\n\n## More`;
     for (const payload of [{ kind: 'text', text } as const, bundle({ text }), upload({ nested: [{ text }] })]) {
       expect(missingFrom(payload, oneItem())).toBeNull();
@@ -328,7 +317,7 @@ describe('missingFrom', () => {
     expect(missingFrom(upload({ annotations: [first, { seq: 2, comment: 'b' }] }), two)).toBeNull();
   });
 
-  it('reads data that holds itself, or goes on without end, to an end', () => {
+  it('handles cyclic/deep data, reports every missing item, and matches multi-line comments as one', () => {
     const loop: Record<string, unknown> = { text: 'words' };
     loop.self = loop;
     loop.list = [loop, { again: loop }];
@@ -345,9 +334,7 @@ describe('missingFrom', () => {
     for (let i = 0; i < 30; i += 1) inner = inner.next = {};
     inner.text = LINE;
     expect(missingFrom(upload(allowed), oneItem())).toBeNull();
-  });
 
-  it('names every annotation whose comment stayed, whatever it says', () => {
     const comments = ['1', 'image', '.', 'REDACTED', 'kept'];
     const session = comments.reduce((s, comment) => addItem(s, { shape, comment }), emptySession());
     const kept = '5. (x: 5%, y: 5%) kept';
@@ -358,14 +345,12 @@ describe('missingFrom', () => {
     const all = many.items.map(({ seq }) => `${seq}. (x: 5%, y: 5%) x`);
     expect(missingFrom({ kind: 'text', text: all.join('\n') }, many)).toBeNull();
     expect(missingFrom({ kind: 'text', text: all.slice(1).join('\n') }, many)).toEqual({ what: 'comments', seqs: [1] });
-  });
 
-  it('takes a comment of several lines as one, and a later line of it for no other', () => {
-    const session = addItem(addItem(emptySession(), { shape, comment: 'a\n2. (x: 5%, y: 5%) b' }), { shape, comment: 'b' });
+    const multi = addItem(addItem(emptySession(), { shape, comment: 'a\n2. (x: 5%, y: 5%) b' }), { shape, comment: 'b' });
     const first = '1. (x: 5%, y: 5%) a\n   2. (x: 5%, y: 5%) b';
-    expect(missingFrom({ kind: 'text', text: first }, session)).toEqual({ what: 'comments', seqs: [2] });
-    expect(missingFrom({ kind: 'text', text: `${first}\n2. (x: 5%, y: 5%) b` }, session)).toBeNull();
-    expect(missingFrom({ kind: 'text', text: '1. (x: 5%, y: 5%) a\n2. (x: 5%, y: 5%) b' }, session)).toEqual({ what: 'comments', seqs: [1] });
+    expect(missingFrom({ kind: 'text', text: first }, multi)).toEqual({ what: 'comments', seqs: [2] });
+    expect(missingFrom({ kind: 'text', text: `${first}\n2. (x: 5%, y: 5%) b` }, multi)).toBeNull();
+    expect(missingFrom({ kind: 'text', text: '1. (x: 5%, y: 5%) a\n2. (x: 5%, y: 5%) b' }, multi)).toEqual({ what: 'comments', seqs: [1] });
   });
 
   it('misses reference images that the words only name', async () => {
@@ -437,26 +422,22 @@ describe('withoutUncollected', () => {
     return { ...session, items: session.items.map((item) => ({ ...item, enrichment })) } as never;
   };
 
-  it('drops the environment, page data and extras that nothing collects now', () => {
+  it('drops uncollected environment/enrichments and returns the same reference when clean', () => {
     const next = withoutUncollected(stored(), { enrichers: [], environment: undefined });
     expect(next.environment).toBeUndefined();
     expect(next.items[0]).toMatchObject({ comment: 'one', enrichment: {} });
     expect(Object.keys(next.items[0]!.enrichment)).toEqual([]);
-  });
 
-  it('keeps what an enricher of this host still stands for', () => {
-    const enrichers = [{ id: 'own' }, { id: 'reader', capabilities: ['read:dom' as const] }];
-    const next = withoutUncollected(stored(), { enrichers, environment: env });
-    expect(next.environment).toEqual(env);
-    expect(next.items[0]!.enrichment).toEqual({ dom: { selector: '#old' }, extras: { own: { b: 2 } } });
-  });
-
-  it('returns the same session when there is nothing to drop', () => {
     const session = oneItem();
     expect(withoutUncollected(session, { enrichers: [], environment: undefined })).toBe(session);
   });
 
-  it('drops arrow toDom alongside dom when no DOM enricher is active', () => {
+  it('keeps active enricher data and strips or keeps arrow toDom with DOM capability', () => {
+    const enrichers = [{ id: 'own' }, { id: 'reader', capabilities: ['read:dom' as const] }];
+    const next = withoutUncollected(stored(), { enrichers, environment: env });
+    expect(next.environment).toEqual(env);
+    expect(next.items[0]!.enrichment).toEqual({ dom: { selector: '#old' }, extras: { own: { b: 2 } } });
+
     const session = oneItem();
     const withToDom = {
       ...session,

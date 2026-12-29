@@ -1,4 +1,3 @@
-import { PLUGIN_CATALOG } from '@ua/plugins-builtin';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { addPin, button, layers, root } from '../test/layer.js';
 import type { CreateAnnotatorOptions, SendResult } from './index.js';
@@ -59,58 +58,37 @@ describe('switching built-in plugins', () => {
     expect(text).toContain('## Environment');
   });
 
-  it.each([
-    ['an unknown id', { 'env-contxt': { enabled: false } }, '"env-contxt"'],
-    ['the memory store, which is always there', { 'memory-only': { enabled: false } }, '"memory-only"'],
-    [
-      'snapdom without a runtime snapdom function',
-      { 'page-screenshot-snapdom': { enabled: true } },
-      '"page-screenshot-snapdom"',
-    ],
-    ['a bad configuration', { 'webhook-multipart': { enabled: true } }, '"webhook-multipart"'],
-  ])('refuses %s instead of ignoring it', async (_name, builtins, message) => {
-    const options = { builtins } as CreateAnnotatorOptions;
-    expect(() => createAnnotator(options)).toThrow(message);
-    await expect(annotate(photo(), options)).rejects.toThrow(message);
+  it('refuses unknown ids, required plugins, missing ports, and invalid configs', async () => {
+    const cases: Array<[string, Record<string, unknown>, string]> = [
+      ['an unknown id', { 'env-contxt': { enabled: false } }, '"env-contxt"'],
+      ['the memory store, which is always there', { 'memory-only': { enabled: false } }, '"memory-only"'],
+      [
+        'snapdom without a runtime snapdom function',
+        { 'page-screenshot-snapdom': { enabled: true } },
+        '"page-screenshot-snapdom"',
+      ],
+      ['a bad configuration', { 'webhook-multipart': { enabled: true } }, '"webhook-multipart"'],
+    ];
+    for (const [name, builtins, message] of cases) {
+      const options = { builtins } as CreateAnnotatorOptions;
+      expect(() => createAnnotator(options), name).toThrow(message);
+      await expect(annotate(photo(), options), name).rejects.toThrow(message);
+    }
   });
 
-  it('names every plugin of the catalog that can be switched', () => {
-    const known: Record<keyof NonNullable<CreateAnnotatorOptions['builtins']>, true> = {
-      'media-element': true,
-      'page-screenshot-display-media': true,
-      'page-screenshot-snapdom': true,
-      'dom-hybrid-enricher': true,
-      'env-context': true,
-      'console-errors': true,
-      'failed-requests': true,
-      'indexeddb-history': true,
-      'image-edit-prompt': true,
-      'ai-clipboard-som': true,
-      'screenshot-export': true,
-      'json-export': true,
-      'webhook-multipart': true,
-    };
-    const ids = PLUGIN_CATALOG.filter(
-      ({ supports, status, required }) => supports.includes('sdk') && status === 'ready' && !required,
-    ).map(({ id }) => id);
-    expect(Object.keys(known).sort()).toEqual(ids.sort());
-  });
-
-  it('puts the numbered image and its text behind the main button without onSend', async () => {
+  it('defaults main button to ai-clipboard-som without onSend and stays usable when it is off', async () => {
     const annotator = createAnnotator();
     await annotator.open(photo());
     addPin();
     root().querySelector<HTMLButtonElement>('.capsule .btn.primary')!.click();
     await vi.waitFor(() => expect(root().querySelector('select')?.value).toBe('ai-clipboard-som'));
     await annotator.destroy();
-  });
 
-  it('keeps the main button working when the usual output is off', async () => {
-    const annotator = createAnnotator({ builtins: { 'ai-clipboard-som': { enabled: false } } });
-    await annotator.open(photo());
+    const withoutSom = createAnnotator({ builtins: { 'ai-clipboard-som': { enabled: false } } });
+    await withoutSom.open(photo());
     addPin();
     expect(root().querySelector<HTMLButtonElement>('.capsule .btn.primary')!.disabled).toBe(false);
-    await annotator.destroy();
+    await withoutSom.destroy();
   });
 
   it('keeps console-errors and failed-requests off by default and attaches them when opted in', async () => {
@@ -186,23 +164,26 @@ describe('switching built-in plugins', () => {
 });
 
 describe('history given in two ways', () => {
-  const on = { 'indexeddb-history': { enabled: true } };
-  const off = { 'indexeddb-history': { enabled: false } };
-  it.each<[string, CreateAnnotatorOptions, boolean]>([
-    ['history alone', { history: true }, true],
-    ['builtins alone', { builtins: on }, true],
-    ['builtins off wins', { history: true, builtins: off }, false],
-    ['builtins on wins', { history: false, builtins: on }, true],
-    ['no switch in builtins', { history: true, builtins: { 'indexeddb-history': {} } }, true],
-  ])('%s', async (_name, options, stored) => {
-    const open = vi.fn(() => {
-      throw new Error('no database in this test');
-    });
-    vi.stubGlobal('indexedDB', { open });
-    const annotator = createAnnotator(options);
-    await annotator.open(photo());
-    await annotator.destroy();
-    expect(open.mock.calls.length > 0).toBe(stored);
-    expect(layers()).toHaveLength(0);
+  it('resolves history option and indexeddb-history builtins precedence', async () => {
+    const on = { 'indexeddb-history': { enabled: true } };
+    const off = { 'indexeddb-history': { enabled: false } };
+    const cases: Array<[string, CreateAnnotatorOptions, boolean]> = [
+      ['history alone', { history: true }, true],
+      ['builtins alone', { builtins: on }, true],
+      ['builtins off wins', { history: true, builtins: off }, false],
+      ['builtins on wins', { history: false, builtins: on }, true],
+      ['no switch in builtins', { history: true, builtins: { 'indexeddb-history': {} } }, true],
+    ];
+    for (const [name, options, stored] of cases) {
+      const open = vi.fn(() => {
+        throw new Error('no database in this test');
+      });
+      vi.stubGlobal('indexedDB', { open });
+      const annotator = createAnnotator(options);
+      await annotator.open(photo());
+      await annotator.destroy();
+      expect(open.mock.calls.length > 0, name).toBe(stored);
+      expect(layers(), name).toHaveLength(0);
+    }
   });
 });

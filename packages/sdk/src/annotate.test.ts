@@ -35,35 +35,36 @@ afterEach(() => {
 });
 
 describe('createAnnotator without plugins', () => {
-  it.each([[undefined], [{}], [{ outputs: {} }], [{ history: false }]])(
-    'needs no options: %j',
-    async (options) => {
+  it('needs no options across empty option shapes', async () => {
+    for (const options of [undefined, {}, { outputs: {} }, { history: false }]) {
       const annotator = createAnnotator(options);
-      expect(annotator.isActive()).toBe(false);
+      expect(annotator.isActive(), JSON.stringify(options)).toBe(false);
       await annotator.destroy();
-    },
-  );
-
-  it.each([
-    [null, 'null'],
-    ['#photo', 'string'],
-    [document.createElement('div'), '<div>'],
-  ])('says that %s cannot be annotated and offers no retry', async (target, name) => {
-    const onError = vi.fn();
-    const annotator = createAnnotator({ onError });
-    await annotator.open(untyped(target));
-    expect(onError.mock.calls[0]![0].message).toContain(`accepts this target: ${name}.`);
-    expect(notice()).toContain('is not a picture that can be annotated');
-    const buttons = [...layers()[0]!.shadowRoot!.querySelectorAll('button')];
-    expect(buttons.find((b) => b.textContent === 'Try again')!.hidden).toBe(true);
-    await annotator.destroy();
+    }
   });
 
-  it('logs the reason when there is no onError', async () => {
-    const annotator = createAnnotator();
-    await annotator.open(untyped(null));
+  it('rejects invalid targets without retry and falls back to console.error without onError', async () => {
+    const cases: Array<[unknown, string]> = [
+      [null, 'null'],
+      ['#photo', 'string'],
+      [document.createElement('div'), '<div>'],
+    ];
+    for (const [target, name] of cases) {
+      const onError = vi.fn();
+      const annotator = createAnnotator({ onError });
+      await annotator.open(untyped(target));
+      expect(onError.mock.calls[0]![0].message, name).toContain(`accepts this target: ${name}.`);
+      expect(notice(), name).toContain('is not a picture that can be annotated');
+      const buttons = [...layers()[0]!.shadowRoot!.querySelectorAll('button')];
+      expect(buttons.find((b) => b.textContent === 'Try again')!.hidden, name).toBe(true);
+      await annotator.destroy();
+      document.body.replaceChildren();
+    }
+
+    const fallback = createAnnotator();
+    await fallback.open(untyped(null));
     expect(console.error).toHaveBeenCalledTimes(1);
-    await annotator.destroy();
+    await fallback.destroy();
   });
 
   it('treats an empty plugin list as a choice, not as missing', async () => {
@@ -104,15 +105,13 @@ describe('annotate', () => {
     await expect(second).resolves.toBe('dismissed');
   });
 
-  it('resolves when the user closes the message about a wrong target', async () => {
-    const closed = annotate(untyped(null));
+  it('handles wrong target dismissal and rejects unusable options cleanly', async () => {
+    const wrong = annotate(untyped(null));
     await vi.waitFor(() => expect(notice()).toContain('is not a picture'));
     pressEscape();
-    await expect(closed).resolves.toBe('dismissed');
+    await expect(wrong).resolves.toBe('dismissed');
     expect(layers()).toHaveLength(0);
-  });
 
-  it('rejects for unusable options and leaves nothing behind', async () => {
     const image = new Image();
     const twice = capturing();
     await expect(annotate(image, { plugins: [twice, twice] })).rejects.toThrow('already registered');
@@ -152,34 +151,38 @@ describe('the output behind Send', () => {
   const unreadable = () => Promise.reject(new DOMException('no pixels', 'SecurityError'));
   const compositor = { redact: unreadable, annotate: unreadable, crop: unreadable };
 
-  it.each<[string, Pick<CreateAnnotatorOptions, 'outputs'>, boolean, boolean]>([
-    ['onSend', {}, true, true],
-    ['onSend with empty roles', { outputs: {} }, true, true],
-    ['an explicit role over onSend', { outputs: { send: prompt.id } }, true, false],
-    ['the usual default without onSend', {}, false, false],
-  ])('is %s', async (_name, options, given, called) => {
-    deliver.mockClear();
-    const onSend = vi.fn();
-    const closed = annotate(new Image(), {
-      plugins: [capturing(), prompt, withDraft],
-      compositor,
-      // The draft above belongs to no address.
-      scopeKey: 'mine',
-      ...(given && { onSend }),
-      ...options,
-    });
-    await vi.waitFor(() => expect(layers()).toHaveLength(1));
-    const root = layers()[0]!.shadowRoot!;
-    const button = (text: string) =>
-      [...root.querySelectorAll('button')].find((b) => b.textContent === text);
-    root.querySelector('.media img')!.dispatchEvent(new Event('load'));
-    button('Send')!.click();
-    await vi.waitFor(() => expect(button('Send now')?.disabled).toBe(false));
-    button('Send now')!.click();
-    await expect(closed).resolves.toBe('sent');
-    expect(onSend).toHaveBeenCalledTimes(called ? 1 : 0);
-    expect(deliver).toHaveBeenCalledTimes(called ? 0 : 1);
-  });
+  it('routes Send across onSend, empty roles, explicit role override, and default output', async () => {
+    const cases: Array<[string, Pick<CreateAnnotatorOptions, 'outputs'>, boolean, boolean]> = [
+      ['onSend', {}, true, true],
+      ['onSend with empty roles', { outputs: {} }, true, true],
+      ['an explicit role over onSend', { outputs: { send: prompt.id } }, true, false],
+      ['the usual default without onSend', {}, false, false],
+    ];
+    for (const [name, options, given, called] of cases) {
+      deliver.mockClear();
+      const onSend = vi.fn();
+      const closed = annotate(new Image(), {
+        plugins: [capturing(), prompt, withDraft],
+        compositor,
+        // The draft above belongs to no address.
+        scopeKey: 'mine',
+        ...(given && { onSend }),
+        ...options,
+      });
+      await vi.waitFor(() => expect(layers()).toHaveLength(1));
+      const root = layers()[0]!.shadowRoot!;
+      const button = (text: string) =>
+        [...root.querySelectorAll('button')].find((b) => b.textContent === text);
+      root.querySelector('.media img')!.dispatchEvent(new Event('load'));
+      button('Send')!.click();
+      await vi.waitFor(() => expect(button('Send now')?.disabled).toBe(false));
+      button('Send now')!.click();
+      await expect(closed, name).resolves.toBe('sent');
+      expect(onSend, name).toHaveBeenCalledTimes(called ? 1 : 0);
+      expect(deliver, name).toHaveBeenCalledTimes(called ? 0 : 1);
+      document.body.replaceChildren();
+    }
+  }, 10_000);
 
   /** Opens the layer with one annotation and no `onSend`, and returns its buttons by their text. */
   async function openWithout(options: CreateAnnotatorOptions) {

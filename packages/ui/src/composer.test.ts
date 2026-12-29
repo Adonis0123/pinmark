@@ -38,7 +38,7 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-it('submits trimmed text once per key press and keeps inner whitespace', () => {
+it('submits trimmed text once per press and inserts newlines on Shift, Alt, or touch Return', () => {
   const input = mount();
   expect(button().disabled).toBe(true);
   type(input, '\n\tone\n\t two \n');
@@ -48,10 +48,8 @@ it('submits trimmed text once per key press and keeps inner whitespace', () => {
   expect(onSubmit).toHaveBeenCalledExactlyOnceWith({ text: 'one\n\t two', isDirty: true });
   key(input, 'Enter', { ctrlKey: true });
   expect(onSubmit).toHaveBeenCalledTimes(2);
-});
 
-it('starts new lines with Shift and Alt, and with Return alone on touch screens', () => {
-  const input = mount();
+  onSubmit.mockReset();
   type(input, 'a');
   expect(key(input, 'Enter', { shiftKey: true }).defaultPrevented).toBe(false);
   key(input, 'Enter', { altKey: true });
@@ -65,7 +63,7 @@ it('starts new lines with Shift and Alt, and with Return alone on touch screens'
   expect(onSubmit).toHaveBeenCalledTimes(1);
 });
 
-it('leaves every key of a composition to the input method, in the order of Safari too', async () => {
+it('leaves IME composition keys (including Safari order) alone and resets on focus loss', async () => {
   const input = mount();
   const onPage = vi.fn();
   document.addEventListener('keydown', onPage, { capture: true, signal: life.signal });
@@ -90,10 +88,9 @@ it('leaves every key of a composition to the input method, in the order of Safar
   await task();
   key(input, 'Enter');
   expect(onSubmit).toHaveBeenCalledTimes(1);
-});
 
-it('does not stay in a composition that lost the focus', async () => {
-  const input = mount();
+  // Focus loss ends an active composition so subsequent Enter submits cleanly.
+  onSubmit.mockReset();
   type(input, 'ni');
   input.dispatchEvent(new CompositionEvent('compositionstart'));
   composer.endComposition();
@@ -143,9 +140,9 @@ it('waits for the gate, unless the user goes on or gives up', async () => {
   expect(onSubmit).toHaveBeenCalledTimes(1);
 });
 
-it('lets an open dialog in a slot take Escape first', () => {
+it('lets an open dialog in a slot take Escape first and resets cleanly', () => {
   const dialog = document.createElement('dialog');
-  const input = mount({ slots: { below: [dialog] } });
+  const input = mount({ text: 'saved', slots: { below: [dialog] } });
   dialog.showModal();
   key(input, 'Escape');
   expect(dialog.open).toBe(false);
@@ -154,6 +151,12 @@ it('lets an open dialog in a slot take Escape first', () => {
   expect(onCancel).not.toHaveBeenCalled();
   key(input, 'Escape');
   expect(onCancel).toHaveBeenCalledExactlyOnceWith('escape');
+
+  type(input, 'saved and changed');
+  expect(composer.getState()).toMatchObject({ isDirty: true });
+  composer.reset('other');
+  expect(composer.getState()).toMatchObject({ text: 'other', isDirty: false });
+  expect(key(input, 'z', { metaKey: true }).defaultPrevented).toBe(true);
 });
 
 it('keeps files from the page even when nobody wants them', () => {
@@ -164,13 +167,4 @@ it('keeps files from the page even when nobody wants them', () => {
     composer.el.dispatchEvent(event);
     expect(event.defaultPrevented).toBe(true);
   }
-});
-
-it('starts over after a reset', () => {
-  const input = mount({ text: 'saved' });
-  type(input, 'saved and changed');
-  expect(composer.getState()).toMatchObject({ isDirty: true });
-  composer.reset('other');
-  expect(composer.getState()).toMatchObject({ text: 'other', isDirty: false });
-  expect(key(input, 'z', { metaKey: true }).defaultPrevented).toBe(true);
 });

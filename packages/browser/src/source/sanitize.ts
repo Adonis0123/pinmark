@@ -85,12 +85,14 @@ const hasControlCharacter = (text: string) =>
 
 function relativePath(raw: unknown): string | undefined {
   // Overlong values are dropped, not cut: half a path points to a wrong file.
-  if (typeof raw !== 'string' || raw.length > MAX_RAW_PATH || hasControlCharacter(raw)) return;
+  if (typeof raw !== 'string' || raw.length > MAX_RAW_PATH || hasControlCharacter(raw)) {
+    return undefined;
+  }
   const cleaned = redactData({ relativeFilePath: raw }) as {
     relativeFilePath: string;
   };
   const path = cleaned.relativeFilePath;
-  if (path === '' || path.length > MAX_PATH || path.includes(REDACTED)) return;
+  if (path === '' || path.length > MAX_PATH || path.includes(REDACTED)) return undefined;
   return path;
 }
 

@@ -89,29 +89,33 @@ describe('createSendOutput', () => {
     expect(result.text).not.toContain('s3cret');
   });
 
-  it.each([
-    ['the compositor of this repository', { code: 'IMAGE_UNREADABLE', reason: 'tainted' }],
-    ['a canvas', { name: 'SecurityError' }],
-  ])('takes a refusal by %s for what it is', async (_name, marks) => {
-    const refusal = Object.assign(new Error('no'), marks);
-    const { prepare } = await hostWith(vi.fn(), () => Promise.reject(refusal));
-    const { payload } = await prepare(sessionOf(linked));
-    expect(payload).not.toHaveProperty('annotatedPng');
+  it('takes a refusal by the compositor or a canvas SecurityError for what it is', async () => {
+    const cases: Array<[string, Record<string, string>]> = [
+      ['the compositor of this repository', { code: 'IMAGE_UNREADABLE', reason: 'tainted' }],
+      ['a canvas', { name: 'SecurityError' }],
+    ];
+    for (const [name, marks] of cases) {
+      const refusal = Object.assign(new Error('no'), marks);
+      const { prepare } = await hostWith(vi.fn(), () => Promise.reject(refusal));
+      const { payload } = await prepare(sessionOf(linked));
+      expect(payload, name).not.toHaveProperty('annotatedPng');
+    }
   });
 
-  it.each([
-    ['encoding', {}],
-    ['decoding', { code: 'IMAGE_UNREADABLE', reason: 'decode' }],
-  ])('reports failed %s of a linked image that was read, then works again', async (_name, marks) => {
-    const draw = vi.fn(async () => drawn);
-    draw.mockRejectedValueOnce(Object.assign(new Error('out of memory'), marks));
-    const annotate = drawing(async () => png('downloaded'), draw);
-    const { prepare } = await hostWith(vi.fn(), annotate);
-    await expect(prepare(sessionOf(linked))).rejects.toMatchObject({ phase: 'format' });
-    expect((await prepare(sessionOf(linked))).payload).toHaveProperty('annotatedPng', drawn);
-  });
+  it('reports failed draw/decode of readable pixels and recovers instead of silently dropping the image', async () => {
+    const cases: Array<[string, Record<string, string>]> = [
+      ['encoding', {}],
+      ['decoding', { code: 'IMAGE_UNREADABLE', reason: 'decode' }],
+    ];
+    for (const [name, marks] of cases) {
+      const draw = vi.fn(async () => drawn);
+      draw.mockRejectedValueOnce(Object.assign(new Error('out of memory'), marks));
+      const annotate = drawing(async () => png('downloaded'), draw);
+      const { prepare } = await hostWith(vi.fn(), annotate);
+      await expect(prepare(sessionOf(linked)), name).rejects.toMatchObject({ phase: 'format' });
+      expect((await prepare(sessionOf(linked))).payload, name).toHaveProperty('annotatedPng', drawn);
+    }
 
-  it('refuses to drop the image silently when its pixels are readable', async () => {
     const { prepare } = await hostWith(vi.fn(), () => Promise.reject(new Error('no memory')));
     await expect(prepare(sessionOf(local))).rejects.toMatchObject({ phase: 'format' });
   });
@@ -162,7 +166,7 @@ describe('createSendOutput', () => {
     expect(onSend).toHaveBeenCalledTimes(2);
   });
 
-  it('stays locked after the user left until the callback is really over', async () => {
+  it('stays locked after abort until callback settles and does not start when already aborted', async () => {
     let finish = () => {};
     const signals: AbortSignal[] = [];
     const onSend = vi.fn((_result: SendResult, { signal }: { signal: AbortSignal }) => {
@@ -182,13 +186,10 @@ describe('createSendOutput', () => {
     const next = plugin.deliver(payload, { signal });
     finish();
     await expect(next).resolves.toBeUndefined();
-  });
 
-  it('does not start for a user who already left', async () => {
-    const onSend = vi.fn();
-    const signal = AbortSignal.abort(new Error('left'));
-    const work = createSendOutput(onSend).deliver({ kind: 'bundle', text: 'x' }, { signal });
-    await expect(work).rejects.toThrow('left');
-    expect(onSend).not.toHaveBeenCalled();
+    const skipped = vi.fn();
+    const aborted = AbortSignal.abort(new Error('left'));
+    await expect(createSendOutput(skipped).deliver({ kind: 'bundle', text: 'x' }, { signal: aborted })).rejects.toThrow('left');
+    expect(skipped).not.toHaveBeenCalled();
   });
 });

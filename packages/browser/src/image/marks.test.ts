@@ -50,16 +50,19 @@ describe('layoutMarks for pins', () => {
     { width: 20, height: 1000 },
   ];
 
-  it.each(sizes)('keeps the label inside and off the target on %o', (size) => {
-    for (const [x, y] of positions) {
-      const [mark] = layoutMarks([pin(1, x, y)], size);
-      const target = { x: (x / 100) * size.width, y: (y / 100) * size.height };
-      expectInside(mark!, size);
-      expect(clearance(mark!, target)).toBeGreaterThan(0);
-      const { from, to } = mark!.leader!;
-      expect(Math.hypot(from.x - target.x, from.y - target.y)).toBeGreaterThan(0);
-      const { cx, cy, r } = mark!.label;
-      expect(Math.hypot(to.x - cx, to.y - cy)).toBeCloseTo(r);
+  it('keeps the label inside and off the target across all bitmap sizes and positions', () => {
+    for (const size of sizes) {
+      for (const [x, y] of positions) {
+        const label = `${size.width}x${size.height} (${x},${y})`;
+        const [mark] = layoutMarks([pin(1, x, y)], size);
+        const target = { x: (x / 100) * size.width, y: (y / 100) * size.height };
+        expectInside(mark!, size);
+        expect(clearance(mark!, target), label).toBeGreaterThan(0);
+        const { from, to } = mark!.leader!;
+        expect(Math.hypot(from.x - target.x, from.y - target.y), label).toBeGreaterThan(0);
+        const { cx, cy, r } = mark!.label;
+        expect(Math.hypot(to.x - cx, to.y - cy), label).toBeCloseTo(r);
+      }
     }
   });
 
@@ -100,20 +103,23 @@ describe('layoutMarks for boxes', () => {
     expect(mark!.label.cy).toBeLessThan(240);
   });
 
-  it.each([
-    [0, 0, 100, 100],
-    [0, 0, 10, 10],
-    [90, 90, 10, 10],
-    [100, 100, 0, 0],
-  ])('keeps stroke and badge inside for box %d,%d,%d,%d', (x, y, w, h) => {
-    const [mark] = layoutMarks([box(1, x, y, w, h)], size);
-    expectInside(mark!, size);
-    const rect = mark!.box!;
-    const half = mark!.lineWidth / 2 + mark!.outline - 1e-9;
-    expect(rect.x - half).toBeGreaterThanOrEqual(0);
-    expect(rect.y - half).toBeGreaterThanOrEqual(0);
-    expect(rect.x + rect.w + half).toBeLessThanOrEqual(size.width);
-    expect(rect.y + rect.h + half).toBeLessThanOrEqual(size.height);
+  it('keeps stroke and badge inside for full, corner, and zero-area boxes', () => {
+    for (const [x, y, w, h] of [
+      [0, 0, 100, 100],
+      [0, 0, 10, 10],
+      [90, 90, 10, 10],
+      [100, 100, 0, 0],
+    ] as const) {
+      const label = `${x},${y},${w},${h}`;
+      const [mark] = layoutMarks([box(1, x, y, w, h)], size);
+      expectInside(mark!, size);
+      const rect = mark!.box!;
+      const half = mark!.lineWidth / 2 + mark!.outline - 1e-9;
+      expect(rect.x - half, label).toBeGreaterThanOrEqual(0);
+      expect(rect.y - half, label).toBeGreaterThanOrEqual(0);
+      expect(rect.x + rect.w + half, label).toBeLessThanOrEqual(size.width);
+      expect(rect.y + rect.h + half, label).toBeLessThanOrEqual(size.height);
+    }
   });
 
   it('separates the badges of identical boxes and of a pin at the corner', () => {
@@ -130,18 +136,17 @@ describe('layoutMarks for boxes', () => {
 });
 
 describe('layoutMarks edge cases', () => {
-  it('returns nothing for no items', () => {
+  it('returns nothing for no items and stays finite and inside on tiny or narrow bitmaps', () => {
     expect(layoutMarks([], { width: 100, height: 100 })).toEqual([]);
-  });
-
-  it.each([
-    { width: 1, height: 1 },
-    { width: 1, height: 500 },
-  ])('stays finite and inside on %o', (size) => {
-    const marks = layoutMarks([pin(1, 50, 50), box(2, 0, 0, 100, 100)], size);
-    for (const mark of marks) {
-      expectInside(mark, size);
-      expect(JSON.stringify(mark)).not.toContain('null');
+    for (const size of [
+      { width: 1, height: 1 },
+      { width: 1, height: 500 },
+    ]) {
+      const marks = layoutMarks([pin(1, 50, 50), box(2, 0, 0, 100, 100)], size);
+      for (const mark of marks) {
+        expectInside(mark, size);
+        expect(JSON.stringify(mark), `${size.width}x${size.height}`).not.toContain('null');
+      }
     }
   });
 
@@ -195,23 +200,25 @@ describe('layoutMarks for arrows', () => {
     });
   });
 
-  it.each([
-    { width: 1000, height: 800 },
-    { width: 40, height: 40 },
-    { width: 1, height: 1 },
-  ])('stays finite and inside for corner and zero-length arrows on %o', (s) => {
-    const marks = layoutMarks(
-      [
-        arrow(1, [0, 0], [50, 50]),
-        arrow(2, [100, 100], [50, 50], 30),
-        arrow(3, [50, 50], [50, 50]),
-      ],
-      s,
-    );
-    for (const mark of marks) {
-      expectInside(mark, s);
-      expect(mark.arrow).toBeDefined();
-      expect(JSON.stringify(mark)).not.toContain('null');
+  it('stays finite and inside for corner and zero-length arrows across bitmap sizes', () => {
+    for (const s of [
+      { width: 1000, height: 800 },
+      { width: 40, height: 40 },
+      { width: 1, height: 1 },
+    ]) {
+      const marks = layoutMarks(
+        [
+          arrow(1, [0, 0], [50, 50]),
+          arrow(2, [100, 100], [50, 50], 30),
+          arrow(3, [50, 50], [50, 50]),
+        ],
+        s,
+      );
+      for (const mark of marks) {
+        expectInside(mark, s);
+        expect(mark.arrow, `${s.width}x${s.height}`).toBeDefined();
+        expect(JSON.stringify(mark), `${s.width}x${s.height}`).not.toContain('null');
+      }
     }
   });
 });

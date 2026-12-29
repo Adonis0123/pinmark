@@ -31,41 +31,40 @@ describe('computeRenderedMediaRect: object-fit', () => {
   const sameRatio = { naturalW: 400, naturalH: 200 };
   const small = { naturalW: 40, naturalH: 20 };
 
-  it.each<[ObjectFit, string, { naturalW: number; naturalH: number }, number[]]>([
-    ['fill', 'landscape', landscape, [10, 20, 200, 100]],
-    ['fill', 'portrait', portrait, [10, 20, 200, 100]],
-    ['fill', 'same ratio', sameRatio, [10, 20, 200, 100]],
-    ['contain', 'landscape', landscape, [10, 45, 200, 50]],
-    ['contain', 'portrait', portrait, [97.5, 20, 25, 100]],
-    ['contain', 'same ratio', sameRatio, [10, 20, 200, 100]],
-    ['contain', 'small (scales up)', small, [10, 20, 200, 100]],
-    ['cover', 'landscape', landscape, [-90, 20, 400, 100]],
-    ['cover', 'portrait', portrait, [10, -330, 200, 800]],
-    ['cover', 'same ratio', sameRatio, [10, 20, 200, 100]],
-    ['none', 'landscape', landscape, [-90, 20, 400, 100]],
-    ['none', 'portrait', portrait, [60, -130, 100, 400]],
-    ['none', 'same ratio', sameRatio, [-90, -30, 400, 200]],
-    ['scale-down', 'landscape (contain branch)', landscape, [10, 45, 200, 50]],
-    ['scale-down', 'portrait (contain branch)', portrait, [97.5, 20, 25, 100]],
-    ['scale-down', 'same ratio (contain branch)', sameRatio, [10, 20, 200, 100]],
-    ['scale-down', 'small (none branch)', small, [90, 60, 40, 20]],
-  ])('%s, %s', (objectFit, _name, natural, [x, y, w, h]) => {
-    expect(computeRenderedMediaRect({ contentBox: box, ...natural, objectFit })).toEqual({
-      x,
-      y,
-      w,
-      h,
-    });
+  it('computes rendered media rect for all object-fit modes and aspect ratios', () => {
+    const cases: Array<[ObjectFit, string, { naturalW: number; naturalH: number }, number[]]> = [
+      ['fill', 'landscape', landscape, [10, 20, 200, 100]],
+      ['fill', 'portrait', portrait, [10, 20, 200, 100]],
+      ['fill', 'same ratio', sameRatio, [10, 20, 200, 100]],
+      ['contain', 'landscape', landscape, [10, 45, 200, 50]],
+      ['contain', 'portrait', portrait, [97.5, 20, 25, 100]],
+      ['contain', 'same ratio', sameRatio, [10, 20, 200, 100]],
+      ['contain', 'small (scales up)', small, [10, 20, 200, 100]],
+      ['cover', 'landscape', landscape, [-90, 20, 400, 100]],
+      ['cover', 'portrait', portrait, [10, -330, 200, 800]],
+      ['cover', 'same ratio', sameRatio, [10, 20, 200, 100]],
+      ['none', 'landscape', landscape, [-90, 20, 400, 100]],
+      ['none', 'portrait', portrait, [60, -130, 100, 400]],
+      ['none', 'same ratio', sameRatio, [-90, -30, 400, 200]],
+      ['scale-down', 'landscape (contain branch)', landscape, [10, 45, 200, 50]],
+      ['scale-down', 'portrait (contain branch)', portrait, [97.5, 20, 25, 100]],
+      ['scale-down', 'same ratio (contain branch)', sameRatio, [10, 20, 200, 100]],
+      ['scale-down', 'small (none branch)', small, [90, 60, 40, 20]],
+    ];
+    for (const [objectFit, name, natural, [x, y, w, h]] of cases) {
+      expect(
+        computeRenderedMediaRect({ contentBox: box, ...natural, objectFit }),
+        `${objectFit}, ${name}`,
+      ).toEqual({ x, y, w, h });
+    }
   });
 
-  it('defaults to fill and rejects unknown values', () => {
+  it('defaults to fill, rejects unknown values, and keeps float precision', () => {
     expect(computeRenderedMediaRect({ contentBox: box, ...landscape })).toEqual(box);
     expect(() =>
       computeRenderedMediaRect({ contentBox: box, ...landscape, objectFit: 'zoom' as ObjectFit }),
     ).toThrow(/Unsupported object-fit "zoom"/);
-  });
 
-  it('keeps float precision', () => {
     const rect = computeRenderedMediaRect({
       contentBox: { x: 0.1, y: 0.2, w: 100.3, h: 50.7 },
       naturalW: 3,
@@ -91,62 +90,68 @@ describe('computeRenderedMediaRect: object-position', () => {
     return [x - box.x, y - box.y];
   };
 
-  it.each([
-    ['center', 80, 40],
-    ['left', 0, 40],
-    ['right', 160, 40],
-    ['top', 80, 0],
-    ['bottom', 80, 80],
-    ['25%', 40, 40],
-    ['12px', 12, 40],
-    ['0', 0, 40],
-    ['left top', 0, 0],
-    ['top left', 0, 0],
-    ['bottom right', 160, 80],
-    ['center bottom', 80, 80],
-    ['bottom center', 80, 80],
-    ['center left', 0, 40],
-    ['25% 75%', 40, 60],
-    ['10px 20px', 10, 20],
-    ['-10px 150%', -10, 120],
-    ['left 25%', 0, 20],
-    ['10px center', 10, 40],
-    ['right 10px bottom 20%', 150, 64],
-    ['bottom 20% right 10px', 150, 64],
-    ['left 10px top 5px', 10, 5],
-    ['calc(100% - 10px) 80%', 150, 64],
-    ['calc(-5px + 50%) calc(100% - 1.5px)', 75, 78.5],
-    ['  RIGHT   Top ', 160, 0],
-    ['1e1px .5px', 10, 0.5],
-  ])('%s', (value, x, y) => {
-    const [gotX, gotY] = at(value);
-    expect(gotX).toBeCloseTo(x, 10);
-    expect(gotY).toBeCloseTo(y, 10);
+  it('parses all supported CSS object-position forms', () => {
+    const cases: Array<[string, number, number]> = [
+      ['center', 80, 40],
+      ['left', 0, 40],
+      ['right', 160, 40],
+      ['top', 80, 0],
+      ['bottom', 80, 80],
+      ['25%', 40, 40],
+      ['12px', 12, 40],
+      ['0', 0, 40],
+      ['left top', 0, 0],
+      ['top left', 0, 0],
+      ['bottom right', 160, 80],
+      ['center bottom', 80, 80],
+      ['bottom center', 80, 80],
+      ['center left', 0, 40],
+      ['25% 75%', 40, 60],
+      ['10px 20px', 10, 20],
+      ['-10px 150%', -10, 120],
+      ['left 25%', 0, 20],
+      ['10px center', 10, 40],
+      ['right 10px bottom 20%', 150, 64],
+      ['bottom 20% right 10px', 150, 64],
+      ['left 10px top 5px', 10, 5],
+      ['calc(100% - 10px) 80%', 150, 64],
+      ['calc(-5px + 50%) calc(100% - 1.5px)', 75, 78.5],
+      ['  RIGHT   Top ', 160, 0],
+      ['1e1px .5px', 10, 0.5],
+    ];
+    for (const [value, x, y] of cases) {
+      const [gotX, gotY] = at(value);
+      expect(gotX, `${value} x`).toBeCloseTo(x, 10);
+      expect(gotY, `${value} y`).toBeCloseTo(y, 10);
+    }
   });
 
-  it.each([
-    '',
-    'middle',
-    '10',
-    '1em',
-    'inherit',
-    'top 10px',
-    '10px left',
-    'left right',
-    'top bottom',
-    'left 10px top',
-    'left 10px right 10px',
-    'center 10px top 5px',
-    '1px 2px 3px 4px',
-    '1px 2px 3px 4px 5px',
-    'calc(100% - 1em) 0',
-    'calc(2 * 10px) 0',
-    'calc(100% -10px) 0',
-    'calc() 0',
-    'var(--x) 0',
-  ])('throws on unsupported "%s"', (value) => {
-    expect(() => at(value)).toThrow(GeometryError);
-    expect(() => at(value)).toThrow(/Unsupported object-position/);
+  it('throws GeometryError on unsupported object-position syntax', () => {
+    const unsupported = [
+      '',
+      'middle',
+      '10',
+      '1em',
+      'inherit',
+      'top 10px',
+      '10px left',
+      'left right',
+      'top bottom',
+      'left 10px top',
+      'left 10px right 10px',
+      'center 10px top 5px',
+      '1px 2px 3px 4px',
+      '1px 2px 3px 4px 5px',
+      'calc(100% - 1em) 0',
+      'calc(2 * 10px) 0',
+      'calc(100% -10px) 0',
+      'calc() 0',
+      'var(--x) 0',
+    ];
+    for (const value of unsupported) {
+      expect(() => at(value), value).toThrow(GeometryError);
+      expect(() => at(value), value).toThrow(/Unsupported object-position/);
+    }
   });
 
   it('applies percentages to negative free space when cropping', () => {
@@ -162,20 +167,18 @@ describe('computeRenderedMediaRect: object-position', () => {
 });
 
 describe('computeRenderedMediaRect: invalid sizes', () => {
-  const bad = [0, -1, NaN, Infinity, -Infinity];
-  it.each(bad)('rejects %s as a size', (value) => {
+  it('rejects invalid sizes and non-finite origins while allowing negative origins', () => {
     const ok = { contentBox: box, naturalW: 10, naturalH: 10 };
-    for (const layout of [
-      { ...ok, contentBox: { ...box, w: value } },
-      { ...ok, contentBox: { ...box, h: value } },
-      { ...ok, naturalW: value },
-      { ...ok, naturalH: value },
-    ]) {
-      expect(() => computeRenderedMediaRect(layout)).toThrow(GeometryError);
+    for (const value of [0, -1, NaN, Infinity, -Infinity]) {
+      for (const layout of [
+        { ...ok, contentBox: { ...box, w: value } },
+        { ...ok, contentBox: { ...box, h: value } },
+        { ...ok, naturalW: value },
+        { ...ok, naturalH: value },
+      ]) {
+        expect(() => computeRenderedMediaRect(layout), `${value}`).toThrow(GeometryError);
+      }
     }
-  });
-
-  it('accepts a negative origin but not a non-finite one', () => {
     const at = (x: number) =>
       computeRenderedMediaRect({ contentBox: { ...box, x }, naturalW: 1, naturalH: 1 });
     expect(at(-50).x).toBe(-50);
@@ -266,16 +269,14 @@ describe('viewport conversion', () => {
   // Phase 0 at 110% zoom: the integer viewport height is 783, the real one 783.636.
   const geometry = { bitmapW: 2880, bitmapH: 1724, cssRect: { x: 0, y: 0, w: 1309.09, h: 783.636 } };
 
-  it('uses the bitmap to CSS ratio in both directions', () => {
+  it('uses the bitmap to CSS ratio in both directions and honours the CSS origin', () => {
     const css = bitmapPointToCss({ x: 1440, y: 1724 }, geometry);
     expect(css.x).toBeCloseTo(654.545, 9);
     expect(css.y).toBeCloseTo(783.636, 9);
     const bitmap = cssPointToBitmap(css, geometry);
     expect(bitmap.x).toBeCloseTo(1440, 9);
     expect(bitmap.y).toBeCloseTo(1724, 9);
-  });
 
-  it('honours the CSS origin', () => {
     const shifted = { bitmapW: 200, bitmapH: 100, cssRect: { x: 5, y: 7, w: 100, h: 50 } };
     expect(bitmapPointToCss({ x: 20, y: 20 }, shifted)).toEqual({ x: 15, y: 17 });
     expect(cssPointToBitmap({ x: 15, y: 17 }, shifted)).toEqual({ x: 20, y: 20 });
@@ -359,23 +360,27 @@ describe('arrowQuadraticPoints', () => {
 });
 
 describe('arrowDelta, arrowBoundsPct, flipArrow', () => {
-  it.each<[number, number, string]>([
-    [50, 40, 'N'],
-    [60, 40, 'NE'],
-    [60, 50, 'E'],
-    [60, 60, 'SE'],
-    [50, 60, 'S'],
-    [40, 60, 'SW'],
-    [40, 50, 'W'],
-    [40, 40, 'NW'],
-    [50, 50, 'none'],
-  ])('computes 8-way screen compass direction to (%s, %s) -> %s', (x, y, direction) => {
-    const shape: ArrowShape = { kind: 'arrow', fromPct: { x: 50, y: 50 }, toPct: { x, y } };
-    const delta = arrowDelta(shape);
-    expect(delta.direction).toBe(direction);
-    expect(delta.dx).toBe(x - 50);
-    expect(delta.dy).toBe(y - 50);
-    expect(delta.distance).toBeCloseTo(Math.hypot(x - 50, y - 50), 10);
+  it('computes 8-way screen compass direction and distance', () => {
+    const cases: Array<[number, number, string]> = [
+      [50, 40, 'N'],
+      [60, 40, 'NE'],
+      [60, 50, 'E'],
+      [60, 60, 'SE'],
+      [50, 60, 'S'],
+      [40, 60, 'SW'],
+      [40, 50, 'W'],
+      [40, 40, 'NW'],
+      [50, 50, 'none'],
+    ];
+    for (const [x, y, direction] of cases) {
+      const shape: ArrowShape = { kind: 'arrow', fromPct: { x: 50, y: 50 }, toPct: { x, y } };
+      const delta = arrowDelta(shape);
+      const label = `(${x}, ${y}) -> ${direction}`;
+      expect(delta.direction, label).toBe(direction);
+      expect(delta.dx, label).toBe(x - 50);
+      expect(delta.dy, label).toBe(y - 50);
+      expect(delta.distance, label).toBeCloseTo(Math.hypot(x - 50, y - 50), 10);
+    }
   });
 
   it('computes clamped arrow bounds covering endpoints and curve extrema', () => {

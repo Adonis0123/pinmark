@@ -17,7 +17,7 @@ export type StringField = FieldBase & {
 export type ChoiceField = FieldBase & {
   type: 'string';
   default: string;
-  enum: readonly string[];
+  enum: readonly [string, ...string[]];
   /** Same order as `enum`. */
   enumTitles: readonly string[];
 };

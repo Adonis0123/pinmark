@@ -1,26 +1,42 @@
 import type { AnnotatorPlugin, HostKind, PluginBase, PluginCapability, Wordings } from '@ua/core';
 import type { ConfigSchema } from './config-schema.js';
 
-/** Static description, readable without creating the plugin. */
-export type PluginMeta = {
-  id: string;
-  kind: AnnotatorPlugin['kind'];
-  label: string;
-  description: string;
-  /** Both in the languages of the annotation layer. `label` and `description` are the Chinese ones. */
-  labels?: Wordings;
-  descriptions?: Wordings;
-  supports: readonly HostKind[];
-  capabilities: readonly PluginCapability[];
-  defaultEnabled: boolean;
+type PluginMetaBase = {
+  readonly id: string;
+  readonly label: string;
+  readonly description: string;
+  readonly supports: readonly HostKind[];
+  readonly capabilities: readonly PluginCapability[];
+  readonly defaultEnabled: boolean;
   /** `reserved`: only the slot exists, it cannot be switched on. */
-  status: 'ready' | 'reserved';
+  readonly status: 'ready' | 'reserved';
   /** The host cannot work without it, so settings pages must not offer to switch it off. */
-  required?: boolean;
-  configSchema: ConfigSchema;
+  readonly required?: boolean;
+  readonly configSchema: ConfigSchema;
 };
 
-/** The four fields of a meta that name an output. */
+/** Output plugins must declare bilingual labels and descriptions. */
+export type OutputPluginMeta = PluginMetaBase & {
+  readonly kind: 'output';
+  /** Both in the languages of the annotation layer. `label` and `description` are the Chinese ones. */
+  readonly labels: Wordings;
+  readonly descriptions: Wordings;
+};
+
+export type OtherPluginMeta = PluginMetaBase & {
+  readonly kind: Exclude<AnnotatorPlugin['kind'], 'output'>;
+  /** Both in the languages of the annotation layer. `label` and `description` are the Chinese ones. */
+  readonly labels?: Wordings;
+  readonly descriptions?: Wordings;
+};
+
+/** Static description, readable without creating the plugin. */
+export type PluginMeta = OutputPluginMeta | OtherPluginMeta;
+
+/** Preserves literal metadata fields (`id`, `kind`, `supports`, `status`, `required`). */
+export const definePluginMeta = <const M extends PluginMeta>(meta: M): M => meta;
+
+/** The four fields of a meta that name a plugin in both languages. */
 export const named = (labels: Wordings, descriptions: Wordings) => ({
   label: labels.zh,
   description: descriptions.zh,
@@ -28,7 +44,9 @@ export const named = (labels: Wordings, descriptions: Wordings) => ({
   descriptions,
 });
 
-export function pluginBase(meta: PluginMeta): PluginBase {
+export function pluginBase<const M extends PluginMeta>(
+  meta: M,
+): PluginBase & { readonly id: M['id'] } {
   return {
     id: meta.id,
     supports: [...meta.supports],

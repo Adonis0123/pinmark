@@ -1,5 +1,10 @@
 import type { AnnotatorPlugin } from '@ua/core';
-import type { MediaTarget, PageTarget, PluginSetting } from '@ua/plugins-builtin';
+import type {
+  ConfigurableSdkPluginId,
+  MediaTarget,
+  PageTarget,
+  PluginSetting,
+} from '@ua/plugins-builtin';
 import { createBrowserSetup, findMagneticTarget, PLUGIN_CATALOG } from '@ua/plugins-builtin';
 import type {
   Annotator as CustomAnnotator,
@@ -31,6 +36,10 @@ export type BuiltinPluginId =
   | 'screenshot-export'
   | 'json-export'
   | 'webhook-multipart';
+
+type AssertExact<A, B> = [Exclude<A, B>, Exclude<B, A>] extends [never, never] ? true : never;
+const _assertBuiltinIdsMatchCatalog: AssertExact<BuiltinPluginId, ConfigurableSdkPluginId> = true;
+void _assertBuiltinIdsMatchCatalog;
 
 export type BuiltinSettings = { readonly [Id in BuiltinPluginId]?: PluginSetting };
 

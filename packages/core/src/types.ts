@@ -388,7 +388,7 @@ export type MarkdownFormatOptions = FormatOptions & {
  * Image helpers bound to one session, its masks and the selected items.
  *
  * With masks, return the blobs from `format` exactly as received: never clone, store or send them
- * to another process first, or the output is blocked. See "图片与遮挡" in the README.
+ * to another process first, or the output is blocked.
  */
 export interface OutputImageHelpers {
   /** Original asset untouched when there are no masks, otherwise a redrawn PNG. */

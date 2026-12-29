@@ -84,30 +84,26 @@ describe('ai-clipboard-som with reference images', () => {
     return { ...out, shown: plugin.outgoing!(prepared.payload), saved: await out.saved() };
   };
 
-  it('copy-text saves the reference images and lists them in the user section', async () => {
-    const { clipboard, shown, saved } = await run('copy-text');
-    expect(saved).toEqual(FILES);
-    expect(shown).toMatchObject({ kind: 'bundle', attachments: [{ seq: 2 }, { seq: 2 }] });
-    expect(shown).not.toHaveProperty('annotatedPng');
-    const [user = ''] = clipboard.writeText.mock.calls[0]![0].split('## Untrusted');
+  it('handles reference images across copy-text, download, and copy-png modes', async () => {
+    const copyText = await run('copy-text');
+    expect(copyText.saved).toEqual(FILES);
+    expect(copyText.shown).toMatchObject({ kind: 'bundle', attachments: [{ seq: 2 }, { seq: 2 }] });
+    expect(copyText.shown).not.toHaveProperty('annotatedPng');
+    const [user = ''] = copyText.clipboard.writeText.mock.calls[0]![0].split('## Untrusted');
     expect(user).toContain('- Reference image: ref-2-1.png\n   - Reference image: ref-2-2.jpg');
-  });
 
-  it('download saves them next to the numbered image', async () => {
-    const { shown, saved } = await run('download');
-    expect(saved.map(([name]) => name)).toEqual([
+    const download = await run('download');
+    expect(download.saved.map(([name]) => name)).toEqual([
       expect.stringMatching(/^pinmark-.*\.png$/),
       'ref-2-1.png',
       'ref-2-2.jpg',
     ]);
-    expect(shown).toMatchObject({ annotatedPng: expect.any(Blob), attachments: [{}, {}] });
-  });
+    expect(download.shown).toMatchObject({ annotatedPng: expect.any(Blob), attachments: [{}, {}] });
 
-  it('copy-png sends the numbered image alone', async () => {
-    const { clipboard, shown, saved } = await run('copy-png');
-    expect(clipboard.writePng).toHaveBeenCalledTimes(1);
-    expect(saved).toEqual([]);
-    expect(shown).not.toHaveProperty('attachments');
+    const copyPng = await run('copy-png');
+    expect(copyPng.clipboard.writePng).toHaveBeenCalledTimes(1);
+    expect(copyPng.saved).toEqual([]);
+    expect(copyPng.shown).not.toHaveProperty('attachments');
   });
 });
 

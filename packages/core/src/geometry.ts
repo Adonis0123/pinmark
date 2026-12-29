@@ -1,4 +1,4 @@
-import { GeometryError } from './errors.js';
+import { assertNever, GeometryError } from './errors.js';
 import { parseObjectPosition } from './object-position.js';
 import type { AnnotationShape, ArrowShape, BBoxPct, CaptureGeometry, PointPct } from './types.js';
 import { assertBBoxPct, assertPointPct, assertShape, PCT_EPSILON } from './validate.js';
@@ -371,40 +371,45 @@ export function nudgeShape(shape: AnnotationShape, dxPct: number, dyPct: number)
   assertShape(shape);
   requireFinite(dxPct, 'dxPct');
   requireFinite(dyPct, 'dyPct');
-  if (shape.kind === 'pin') {
-    return {
-      kind: 'pin',
-      pointPct: {
-        x: clamp(shape.pointPct.x + dxPct, 0, 100),
-        y: clamp(shape.pointPct.y + dyPct, 0, 100),
-      },
-    };
+  switch (shape.kind) {
+    case 'pin':
+      return {
+        kind: 'pin',
+        pointPct: {
+          x: clamp(shape.pointPct.x + dxPct, 0, 100),
+          y: clamp(shape.pointPct.y + dyPct, 0, 100),
+        },
+      };
+    case 'box': {
+      const { x, y, w, h } = shape.bboxPct;
+      return {
+        kind: 'box',
+        bboxPct: {
+          x: clamp(x + dxPct, 0, Math.max(0, 100 - w)),
+          y: clamp(y + dyPct, 0, Math.max(0, 100 - h)),
+          w,
+          h,
+        },
+      };
+    }
+    case 'arrow': {
+      const { fromPct, toPct, bend } = shape;
+      const minX = Math.min(fromPct.x, toPct.x);
+      const maxX = Math.max(fromPct.x, toPct.x);
+      const minY = Math.min(fromPct.y, toPct.y);
+      const maxY = Math.max(fromPct.y, toPct.y);
+      const dx = clamp(dxPct, -minX, 100 - maxX);
+      const dy = clamp(dyPct, -minY, 100 - maxY);
+      return {
+        kind: 'arrow',
+        fromPct: { x: clamp(fromPct.x + dx, 0, 100), y: clamp(fromPct.y + dy, 0, 100) },
+        toPct: { x: clamp(toPct.x + dx, 0, 100), y: clamp(toPct.y + dy, 0, 100) },
+        ...(bend !== undefined && { bend }),
+      };
+    }
+    default:
+      return assertNever(shape);
   }
-  if (shape.kind === 'box') {
-    const { x, y, w, h } = shape.bboxPct;
-    return {
-      kind: 'box',
-      bboxPct: {
-        x: clamp(x + dxPct, 0, Math.max(0, 100 - w)),
-        y: clamp(y + dyPct, 0, Math.max(0, 100 - h)),
-        w,
-        h,
-      },
-    };
-  }
-  const { fromPct, toPct, bend } = shape;
-  const minX = Math.min(fromPct.x, toPct.x);
-  const maxX = Math.max(fromPct.x, toPct.x);
-  const minY = Math.min(fromPct.y, toPct.y);
-  const maxY = Math.max(fromPct.y, toPct.y);
-  const dx = clamp(dxPct, -minX, 100 - maxX);
-  const dy = clamp(dyPct, -minY, 100 - maxY);
-  return {
-    kind: 'arrow',
-    fromPct: { x: clamp(fromPct.x + dx, 0, 100), y: clamp(fromPct.y + dy, 0, 100) },
-    toPct: { x: clamp(toPct.x + dx, 0, 100), y: clamp(toPct.y + dy, 0, 100) },
-    ...(bend !== undefined && { bend }),
-  };
 }
 
 /** Resizes a box from one corner while keeping the opposite corner anchored and `w,h >= minPct`. */

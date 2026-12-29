@@ -1,3 +1,4 @@
+import type { OutputDelivery } from '@ua/core';
 import { keyLabel } from './keys.js';
 
 const plural = (count: number, one: string, many: string) => (count === 1 ? one : many);
@@ -55,6 +56,8 @@ const deliveryEn = (
   /** `reason`: the end of a sentence. */
   imageLeftOut: (reason: string) => `The image is not ${past}: ${reason}.`,
 });
+
+export type Wording = ReturnType<typeof deliveryEn>;
 
 /** Everything the layer says, one section for each part of it. */
 const EN = {
@@ -221,7 +224,7 @@ const EN = {
         past: 'copied or downloaded',
       },
     ),
-  },
+  } satisfies Record<Exclude<OutputDelivery, { sendsTo: string }> | 'send', Wording>,
   /** What did not leave. */
   missing: {
     annotations: 'your annotations',
@@ -393,7 +396,6 @@ const EN = {
 };
 
 export type Strings = typeof EN;
-export type Wording = Strings['delivery']['send'];
 
 const deliveryZh = (
   own: Pick<Wording, 'action' | 'confirm' | 'done' | 'promise'>,
@@ -423,7 +425,7 @@ const deliveryZh = (
   imageLeftOut: (reason) => `不会${verb}图片：${reason}。`,
 });
 
-const ZH: Strings = {
+const ZH = {
   language: 'zh',
   locale: 'zh-CN',
   note: {
@@ -715,7 +717,28 @@ const ZH: Strings = {
     draftInUse: '没有打开之前保存的标注：这张图正在别处使用。新的标注不会保存。',
     noDrafts: '这个网页无法保存标注，关闭后新的标注就没有了。',
   },
-};
+} satisfies Strings;
+
+type ExactKeys<A, B> =
+  A extends (...args: never[]) => unknown
+    ? B extends (...args: never[]) => unknown
+      ? true
+      : false
+    : A extends readonly unknown[]
+      ? B extends readonly unknown[]
+        ? true
+        : false
+      : A extends Record<string, unknown>
+        ? B extends Record<string, unknown>
+          ? [Exclude<keyof A, keyof B>, Exclude<keyof B, keyof A>] extends [never, never]
+            ? false extends { [K in keyof A]: K extends keyof B ? ExactKeys<A[K], B[K]> : false }[keyof A]
+              ? false
+              : true
+            : false
+          : false
+        : true;
+const _assertEnZhParity: ExactKeys<typeof EN, typeof ZH> = true;
+void _assertEnZhParity;
 
 /** `auto` goes by the browser: Chinese for every Chinese locale, English for the rest. */
 export const stringsFor = (language: string = 'auto'): Strings =>

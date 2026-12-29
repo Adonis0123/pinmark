@@ -1,8 +1,7 @@
 import type { AnnotationSession, BBoxPct, OutputPlugin } from '@ua/core';
 import { createBrowserClipboard, saveWithAnchor } from './browser-io.js';
 import type { PluginConfig } from './config-schema.js';
-import type { PluginMeta } from './meta.js';
-import { named, pluginBase } from './meta.js';
+import { definePluginMeta, named, pluginBase } from './meta.js';
 import {
   delivering,
   effectiveMime,
@@ -17,7 +16,7 @@ import type { ClipboardPort, SaveFile } from './ports.js';
 
 type ScreenshotAction = 'copy-png' | 'download';
 
-export const screenshotExportMeta = {
+export const screenshotExportMeta = definePluginMeta({
   id: 'screenshot-export',
   kind: 'output',
   ...named(
@@ -44,7 +43,7 @@ export const screenshotExportMeta = {
       },
     },
   },
-} satisfies PluginMeta;
+});
 
 export type ScreenshotReceipt = { action: ScreenshotAction; filename?: string };
 
@@ -68,7 +67,7 @@ export function createScreenshotExport(
     config?: PluginConfig;
     now?: () => number;
   } = {},
-): OutputPlugin<ScreenshotReceipt> {
+): OutputPlugin<ScreenshotReceipt> & { readonly id: 'screenshot-export' } {
   const { id } = screenshotExportMeta;
   const clipboard = options.clipboard ?? createBrowserClipboard();
   const saveFile = options.saveFile ?? saveWithAnchor;

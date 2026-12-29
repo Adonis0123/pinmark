@@ -153,10 +153,14 @@ export function createWorkbench(options: WorkbenchOptions) {
   }
 
   function receive(file: Blob | null, from: Source): void {
-    if (!file?.type.startsWith('image/')) return fail(NOT_AN_IMAGE[from]);
+    if (!file?.type.startsWith('image/')) {
+      fail(NOT_AN_IMAGE[from]);
+      return;
+    }
     if (file.size > MAX_IMAGE_BYTES) {
       const [size, limit] = [megabytes(file.size), megabytes(MAX_IMAGE_BYTES)];
-      return fail(`这张图有 ${size}，上限是 ${limit}。压缩或裁小一点再贴。`);
+      fail(`这张图有 ${size}，上限是 ${limit}。压缩或裁小一点再贴。`);
+      return;
     }
     if (picture && picture.count > 0 && !picture.sent) {
       problem = null;
@@ -186,7 +190,8 @@ export function createWorkbench(options: WorkbenchOptions) {
       // A newer image or the end of the page took over.
       if (run.signal.aborted) return;
       loading = null;
-      return fail(UNREADABLE);
+      fail(UNREADABLE);
+      return;
     }
     loading = null;
     if (picture) URL.revokeObjectURL(picture.url);

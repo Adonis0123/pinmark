@@ -80,6 +80,15 @@ async function mount(options: Partial<MountAnnotatorOptions> = {}, plugins: Anno
   root = document.querySelector('pinmark-annotator')!.shadowRoot!;
   root.querySelector('.media img')?.dispatchEvent(new Event('load'));
 }
+async function remount(options: Partial<MountAnnotatorOptions> = {}, plugins: AnnotatorPlugin[] = []) {
+  handle.destroy();
+  await host.dispose();
+  expect(urls.size).toBe(0);
+  decoding = null;
+  deliver.mockClear();
+  document.body.replaceChildren();
+  await mount(options, plugins);
+}
 
 const $ = <T extends HTMLElement = HTMLElement>(selector: string) => root.querySelector<T>(selector);
 const all = (selector: string) => [...root.querySelectorAll<HTMLElement>(selector)];
@@ -167,12 +176,23 @@ afterEach(async () => {
 });
 
 describe('pasting into the comment', () => {
-  it('leaves plain text to the browser', async () => {
+  it('leaves plain text to the browser, keeps mixed text+image, and ignores filename-only pastes', async () => {
     await mount();
     pin();
     expect(paste([], 'just text').defaultPrevented).toBe(false);
     expect($('.thumbs')!.hidden).toBe(true);
     expect($('.thumbs')!.children).toHaveLength(0);
+
+    await remount();
+    pin();
+    expect(paste([png()], 'cells as text').defaultPrevented).toBe(false);
+    expect(thumbs()).toHaveLength(1);
+
+    await remount();
+    pin();
+    expect(paste([png('bob@corp.com.png')], 'bob@corp.com.png').defaultPrevented).toBe(true);
+    expect(namesOnly('/Users/bob/a.png\n', [png()])).toBe(true);
+    expect(namesOnly('make it like a.png', [png()])).toBe(false);
   });
 
   it('attaches an image, enables saving without text, and saves bytes without the name', async () => {
@@ -192,22 +212,7 @@ describe('pasting into the comment', () => {
     expect(validateSession(session())).toBe(session());
   });
 
-  it('keeps both when text and an image arrive together', async () => {
-    await mount();
-    pin();
-    expect(paste([png()], 'cells as text').defaultPrevented).toBe(false);
-    expect(thumbs()).toHaveLength(1);
-  });
-
-  it('does not type the name of a copied file into the comment', async () => {
-    await mount();
-    pin();
-    expect(paste([png('bob@corp.com.png')], 'bob@corp.com.png').defaultPrevented).toBe(true);
-    expect(namesOnly('/Users/bob/a.png\n', [png()])).toBe(true);
-    expect(namesOnly('make it like a.png', [png()])).toBe(false);
-  });
-
-  it('refuses other files with a reason', async () => {
+  it('refuses unsupported file types and enforces the 4-image limit with clear reasons', async () => {
     await mount();
     pin();
     paste([new File(['x'], 'a.pdf', { type: 'application/pdf' })]);
@@ -218,10 +223,8 @@ describe('pasting into the comment', () => {
     expect(note()).toBe('“a.svg” is not an image that can be attached. Use PNG, JPEG, WEBP or GIF.');
     paste([png()]);
     expect(note()).toBeNull();
-  });
 
-  it('takes four images and says why the fifth is refused', async () => {
-    await mount();
+    await remount();
     pin();
     paste([png('1'), png('2'), png('3')]);
     paste([png('4'), png('5')]);
@@ -318,21 +321,32 @@ describe('oversized images', () => {
     expect(JSON.stringify(session())).not.toContain('sofa');
   });
 
-  it('leaves an image of exactly the limit alone', async () => {
-    canvasGives(5);
+  it('keeps exact-limit images, refuses oversized GIFs/uncompressible images, and corrects renamed MIME', async () => {
+    // Renamed file MIME is corrected from magic bytes without refusing.
     await mount();
+    pin();
+    paste([sized(20, 'image/png', 'image/jpeg')]);
+    await flush();
+    expect(note()).toBeNull();
+    key(field(), 'Enter');
+    expect(attachmentsOf(session(), session().items[0]!)[0]).toMatchObject({ mime: 'image/jpeg', byteLength: 20 });
+
+    // Image at exact MAX_ATTACHMENT_BYTES is left untouched.
+    canvasGives(5);
+    await remount();
     pin();
     paste([sized(MAX_ATTACHMENT_BYTES)]);
     await flush();
     expect(note()).toBeNull();
     key(field(), 'Enter');
-    const [asset] = attachmentsOf(session(), session().items[0]!);
-    expect(asset).toMatchObject({ mime: 'image/png', byteLength: MAX_ATTACHMENT_BYTES });
-  });
+    expect(attachmentsOf(session(), session().items[0]!)[0]).toMatchObject({
+      mime: 'image/png',
+      byteLength: MAX_ATTACHMENT_BYTES,
+    });
 
-  it('refuses a GIF, whose animation would be lost, and an image that stays too large', async () => {
+    // Oversized GIF and image that stays over the limit after re-encode are refused.
     canvasGives(MAX_ATTACHMENT_BYTES + 1);
-    await mount();
+    await remount();
     pin();
     for (const mime of ['image/gif', 'image/png']) {
       paste([sized(MAX_ATTACHMENT_BYTES + 1, mime)]);
@@ -343,19 +357,8 @@ describe('oversized images', () => {
   });
 });
 
-it('corrects the type of a renamed file instead of refusing it', async () => {
-  await mount();
-  pin();
-  paste([sized(20, 'image/png', 'image/jpeg')]);
-  await flush();
-  expect(note()).toBeNull();
-  key(field(), 'Enter');
-  const [asset] = attachmentsOf(session(), session().items[0]!);
-  expect(asset).toMatchObject({ mime: 'image/jpeg', byteLength: 20 });
-});
-
 describe('other ways to add and remove', () => {
-  it('has a labelled button that opens the file dialog', async () => {
+  it('attaches via file picker, drop on comment, and drop on picture surface', async () => {
     await mount();
     pin();
     const picker = $<HTMLInputElement>('input[type=file]')!;
@@ -367,18 +370,14 @@ describe('other ways to add and remove', () => {
     picker.dispatchEvent(new Event('change'));
     expect(thumbs()).toHaveLength(1);
     expect(root.activeElement).toBe(field());
-  });
 
-  it('takes files dropped on the comment', async () => {
-    await mount();
+    await remount();
     pin();
     expect(drop($('.composer')!, [png()]).defaultPrevented).toBe(true);
     expect(thumbs()).toHaveLength(1);
     expect(all('.pin')).toHaveLength(1);
-  });
 
-  it('turns a file dropped on the picture into a pin at that place', async () => {
-    await mount();
+    await remount();
     expect(drop($('.surface')!, [png()]).defaultPrevented).toBe(true);
     expect(all('.pin')).toHaveLength(1);
     expect(thumbs()).toHaveLength(1);
@@ -460,7 +459,7 @@ describe('leaving before an image is decoded', () => {
     expect(session().assets).toEqual({});
   });
 
-  it('waits for the image when the note is saved, and saves both', async () => {
+  it('waits for decoding on save, and aborts pending save on decode failure or further typing', async () => {
     decoding = [];
     await mount();
     pin();
@@ -475,11 +474,9 @@ describe('leaving before an image is decoded', () => {
     await flush();
     expect(session().items).toHaveLength(1);
     expect(await texts()).toEqual(['late']);
-  });
 
-  it('does not save without the image when it fails or when typing goes on', async () => {
+    await remount();
     decoding = [];
-    await mount();
     pin();
     type('both');
     paste([png()]);
@@ -498,7 +495,7 @@ describe('leaving before an image is decoded', () => {
     expect(session().items[0]!.comment).toBe('both, and more');
   });
 
-  it('forgets the image when the comment is cancelled', async () => {
+  it('forgets cancelled pending images and retains/revokes discarded note URLs across undo', async () => {
     decoding = [];
     await mount();
     pin();
@@ -509,10 +506,8 @@ describe('leaving before an image is decoded', () => {
     expect(session().items).toEqual([]);
     expect(session().assets).toEqual({});
     expect(all('.pin')).toHaveLength(0);
-  });
 
-  it('keeps the image of a discarded note while it can come back, and frees it afterwards', async () => {
-    await mount();
+    await remount();
     pin();
     paste([png(), png()]);
     await flush();
@@ -527,7 +522,7 @@ describe('leaving before an image is decoded', () => {
     expect(urls.size).toBe(open - 2);
   });
 
-  it('drops the image when its annotation is deleted meanwhile', async () => {
+  it('drops late images for deleted annotations and reports late decode failures by annotation number', async () => {
     decoding = [];
     await mount();
     pin();
@@ -538,11 +533,9 @@ describe('leaving before an image is decoded', () => {
     decoding[0]!.resolve();
     await flush();
     expect(session()).toMatchObject({ items: [], assets: {} });
-  });
 
-  it('names the annotation when the image fails after saving', async () => {
+    await remount();
     decoding = [];
-    await mount();
     pin();
     type('kept');
     paste([png()]);
@@ -576,7 +569,7 @@ describe('leaving before an image is decoded', () => {
 });
 
 describe('pasting without an open comment', () => {
-  it('holds the image for the annotation that is opened next', async () => {
+  it('holds pasted images for the next annotation and drops them on Escape before closing', async () => {
     await mount();
     expect($('.keys')!.hidden).toBe(false);
     paste([png('1')]);
@@ -590,25 +583,26 @@ describe('pasting without an open comment', () => {
     key(field(), 'Enter');
     // Still true, and the bar keeps its width.
     expect($('.keys')!.hidden).toBe(false);
-  });
 
-  it('is dropped by Escape before anything else closes', async () => {
     const onClose = vi.fn();
-    await mount({ onClose });
+    await remount({ onClose });
     paste([png()]);
     key(window, 'Escape');
     expect($('.held')).toBeNull();
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it('explains content that is not an image', async () => {
+  it('rejects non-image pastes and ignores host-page pastes in inline mode', async () => {
     await mount();
     paste([new File(['x'], 'a.pdf', { type: 'application/pdf' })]);
     expect($('.notice')!.textContent).toContain('not an image that can be attached');
     expect($('.held')).toBeNull();
-  });
 
-  it('does not take a paste from the comment or, inline, from the page', async () => {
+    await remount();
+    handle.destroy();
+    await host.dispose();
+    expect(urls.size).toBe(0);
+    document.body.replaceChildren();
     const target = document.body.appendChild(document.createElement('div'));
     target.getBoundingClientRect = () => new DOMRect(0, 0, 800, 600);
     await mount({ layout: 'inline', target });
@@ -618,7 +612,7 @@ describe('pasting without an open comment', () => {
     pin(400, 300);
     paste([png()]);
     expect(thumbs()).toHaveLength(1);
-  }, 1000);
+  });
 });
 
 describe('undo and redo', () => {
@@ -649,7 +643,7 @@ describe('undo and redo', () => {
     expect(mod('z').defaultPrevented).toBe(true);
   });
 
-  it('takes back a black area that was drawn, and one that was removed', async () => {
+  it('undoes/redoes drawn or removed black areas and retains at least 20 history steps', async () => {
     await mount();
     const masks = () => session().frames[0]!.redactionMasks.length;
     byLabel('Black out an area').click();
@@ -670,10 +664,8 @@ describe('undo and redo', () => {
     expect(masks()).toBe(0);
     mod('z');
     expect(masks()).toBe(1);
-  });
 
-  it('goes back at least 20 steps', async () => {
-    await mount();
+    await remount();
     for (let i = 0; i < 25; i++) {
       pin(300 + i * 10, 300);
       type(`n${i}`);
@@ -683,7 +675,7 @@ describe('undo and redo', () => {
     expect(session().items).toEqual([]);
   });
 
-  it('orders images and typing inside a comment', async () => {
+  it('interleaves image and text undo inside a comment without leaking out to session history', async () => {
     await mount();
     pin();
     paste([png('1')]);
@@ -700,10 +692,8 @@ describe('undo and redo', () => {
     mod('Z', { shiftKey: true });
     expect(thumbs()).toHaveLength(1);
     expect(mod('Z', { shiftKey: true }).defaultPrevented).toBe(false);
-  });
 
-  it('stays inside an open note, whatever is left to take back there', async () => {
-    await mount();
+    await remount();
     for (const x of [400, 450]) {
       pin(x);
       type(`at ${x}`);
@@ -789,7 +779,7 @@ describe('what leaves', () => {
     key(field(), 'Enter');
   };
 
-  it('previews the very images that are delivered, under the names in the text', async () => {
+  it('previews delivered reference blobs under Markdown names and warns when an output omits them', async () => {
     const shown = vi.mocked(URL.createObjectURL);
     await mount();
     await annotate();
@@ -804,13 +794,11 @@ describe('what leaves', () => {
     const sent = payload.kind === 'bundle' ? payload.attachments![0]!.blob : null;
     expect(shown.mock.calls.map(([blob]) => blob)).toContain(sent);
     expect(await textIn(sent!)).toBe('QUILT');
-  });
 
-  it('says when an output leaves the reference images behind', async () => {
-    const pictureOnly = output('picture', (payload) =>
-      payload.kind === 'bundle' ? { kind: 'bundle', text: '', annotatedPng: payload.annotatedPng } : payload,
+    const pictureOnly = output('picture', (p) =>
+      p.kind === 'bundle' ? { kind: 'bundle', text: '', annotatedPng: p.annotatedPng } : p,
     );
-    await mount({ outputs: { send: 'picture' } }, [pictureOnly]);
+    await remount({ outputs: { send: 'picture' } }, [pictureOnly]);
     await annotate();
     byText('Send').click();
     await flush();
@@ -893,17 +881,20 @@ describe('parts of the page that could not be checked', () => {
     expect(tool()).toBe('true');
   });
 
-  it.each([['an empty list', []], ['no list', undefined]] as const)('shows nothing for %s', async (_name, rects) => {
-    await mount({ frame: frameWith(rects && [...rects]) });
-    annotate();
-    byLabel('Export').click();
-    expect($('.menu-warning')).toBeNull();
-    byText('Send').click();
-    await flush();
-    await flush();
-    expect($('.preview')).not.toBeNull();
-    expect($('.unchecked')).toBeNull();
-    expect(root.textContent).not.toContain('could not be checked');
+  it('shows nothing for an empty or missing uninspectable list', async () => {
+    for (const [label, rects] of [['an empty list', []], ['no list', undefined]] as const) {
+      if (handle) await remount({ frame: frameWith(rects && [...rects]) });
+      else await mount({ frame: frameWith(rects && [...rects]) });
+      annotate();
+      byLabel('Export').click();
+      expect($('.menu-warning'), label).toBeNull();
+      byText('Send').click();
+      await flush();
+      await flush();
+      expect($('.preview'), label).not.toBeNull();
+      expect($('.unchecked'), label).toBeNull();
+      expect(root.textContent, label).not.toContain('could not be checked');
+    }
   });
 });
 

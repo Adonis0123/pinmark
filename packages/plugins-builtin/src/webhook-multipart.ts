@@ -9,8 +9,7 @@ import { arrowBoundsPct, UNTRUSTED_NOTICE } from '@ua/core';
 import { fetchImageWithCors } from './browser-io.js';
 import type { PluginConfig } from './config-schema.js';
 import { parseConfig } from './config-schema.js';
-import type { PluginMeta } from './meta.js';
-import { named, pluginBase } from './meta.js';
+import { definePluginMeta, named, pluginBase } from './meta.js';
 import {
   cleanAsset,
   delivering,
@@ -22,7 +21,7 @@ import {
 import { createPixelResolver } from './pixels.js';
 import type { PixelResolver } from './ports.js';
 
-export const webhookMultipartMeta = {
+export const webhookMultipartMeta = definePluginMeta({
   id: 'webhook-multipart',
   kind: 'output',
   ...named(
@@ -68,7 +67,7 @@ export const webhookMultipartMeta = {
     },
     required: ['url'],
   },
-} satisfies PluginMeta;
+});
 
 export type WebhookReceipt = { status: number };
 
@@ -108,7 +107,7 @@ export function createWebhookMultipart(options: {
   config: PluginConfig;
   pixels?: PixelResolver;
   httpFetch?: typeof fetch;
-}): OutputPlugin<WebhookReceipt> {
+}): OutputPlugin<WebhookReceipt> & { readonly id: 'webhook-multipart' } {
   const { id } = webhookMultipartMeta;
   const pixels = options.pixels ?? createPixelResolver(fetchImageWithCors);
   const { config, errors } = parseConfig(webhookMultipartMeta.configSchema, options.config, {

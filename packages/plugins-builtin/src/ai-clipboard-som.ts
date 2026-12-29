@@ -1,8 +1,7 @@
 import type { OutputPlugin } from '@ua/core';
 import { createBrowserClipboard, saveWithAnchor } from './browser-io.js';
 import type { PluginConfig } from './config-schema.js';
-import type { PluginMeta } from './meta.js';
-import { named, pluginBase } from './meta.js';
+import { definePluginMeta, named, pluginBase } from './meta.js';
 import {
   assertDrawn,
   carrying,
@@ -18,9 +17,12 @@ import {
 } from './output-shared.js';
 import type { ClipboardAction, ClipboardPort, SaveFile } from './ports.js';
 
-const ACTIONS: readonly ClipboardAction[] = ['copy-text', 'copy-png', 'download'];
+const ACTIONS = ['copy-text', 'copy-png', 'download'] as const satisfies readonly [
+  ClipboardAction,
+  ...ClipboardAction[],
+];
 
-export const aiClipboardSomMeta = {
+export const aiClipboardSomMeta = definePluginMeta({
   id: 'ai-clipboard-som',
   kind: 'output',
   ...named(
@@ -47,7 +49,7 @@ export const aiClipboardSomMeta = {
       },
     },
   },
-} satisfies PluginMeta;
+});
 
 export type ClipboardReceipt = { action: ClipboardAction; filename?: string };
 
@@ -60,7 +62,7 @@ export function createAiClipboardSom(
     config?: PluginConfig;
     now?: () => number;
   } = {},
-): OutputPlugin<ClipboardReceipt> {
+): OutputPlugin<ClipboardReceipt> & { readonly id: 'ai-clipboard-som' } {
   const { id } = aiClipboardSomMeta;
   const clipboard = options.clipboard ?? createBrowserClipboard();
   const saveFile = options.saveFile ?? saveWithAnchor;

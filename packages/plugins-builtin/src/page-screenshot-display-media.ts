@@ -2,8 +2,7 @@ import { captureDisplayMediaViewport } from '@ua/browser';
 import type { CapturePlugin } from '@ua/core';
 import { defaultIdGen } from '@ua/core';
 import { EMPTY_SCHEMA } from './config-schema.js';
-import type { PluginMeta } from './meta.js';
-import { named, pluginBase } from './meta.js';
+import { definePluginMeta, named, pluginBase } from './meta.js';
 import {
   buildPageFrame,
   createPageDomResolver,
@@ -13,7 +12,7 @@ import {
 import type { BuiltinPorts } from './ports.js';
 import { isPageTarget } from './ports.js';
 
-export const pageScreenshotDisplayMediaMeta = {
+export const pageScreenshotDisplayMediaMeta = definePluginMeta({
   id: 'page-screenshot-display-media',
   kind: 'capture',
   ...named(
@@ -28,7 +27,7 @@ export const pageScreenshotDisplayMediaMeta = {
   defaultEnabled: true,
   status: 'ready',
   configSchema: EMPTY_SCHEMA,
-} satisfies PluginMeta;
+});
 
 export type DisplayMediaPluginOptions = Pick<BuiltinPorts, 'hideOverlay' | 'getDisplayMedia'> & {
   allowProdReact?: boolean;
@@ -44,7 +43,7 @@ function acceptsTarget(target: unknown): boolean {
 
 export function createDisplayMediaCapture(
   options: DisplayMediaPluginOptions = {},
-): CapturePlugin {
+): CapturePlugin & { readonly id: 'page-screenshot-display-media' } {
   return {
     ...pluginBase(pageScreenshotDisplayMediaMeta),
     kind: 'capture',

@@ -81,7 +81,10 @@ async function eachKey(
     request.onerror = () => reject(request.error);
     request.onsuccess = () => {
       const cursor = request.result;
-      if (!cursor) return resolve();
+      if (!cursor) {
+        resolve();
+        return;
+      }
       visit(cursor);
       cursor.continue();
     };

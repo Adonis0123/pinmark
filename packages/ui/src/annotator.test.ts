@@ -45,7 +45,7 @@ function makeFrame(overrides: Partial<AnnotationFrame> = {}): AnnotationFrame {
   };
 }
 
-const deliver = vi.fn(async (_payload: OutputPayload) => undefined);
+const deliver = vi.fn(async (_payload: OutputPayload, _options?: { signal: AbortSignal }) => undefined);
 const formatted = vi.fn((_session: Readonly<AnnotationSession>) => undefined);
 
 function outputs(): OutputPlugin[] {
@@ -141,6 +141,16 @@ async function mount(
   return root;
 }
 
+async function resetMount(): Promise<void> {
+  handle?.destroy();
+  handle = null;
+  await host.dispose();
+  document.body.replaceChildren();
+  write.mockReset().mockImplementation(() => Promise.resolve());
+  deliver.mockReset().mockImplementation(async () => undefined);
+  formatted.mockReset();
+}
+
 const $ = <T extends HTMLElement = HTMLElement>(root: ShadowRoot, selector: string) =>
   root.querySelector<T>(selector);
 const byText = (root: ShadowRoot, text: string) =>
@@ -213,8 +223,12 @@ afterEach(async () => {
 });
 
 describe('placing annotations', () => {
-  it('keeps the exact fractional pointer position', async () => {
+  it('keeps the exact fractional pointer position and ignores empty letterbox strips', async () => {
     const root = await mount();
+    press(root, { clientX: MEDIA.x - 5, clientY: 300 });
+    expect(field(root)).toBeNull();
+    expect(root.querySelectorAll('.pin')).toHaveLength(0);
+
     press(root, at(83, 84.9));
     key(type(root, '换个被子'), 'Enter');
     const [item] = handle!.getSession().items;
@@ -224,13 +238,6 @@ describe('placing annotations', () => {
       pointPct: { x: expect.closeTo(83, 9), y: expect.closeTo(84.9, 9) },
     });
     expect($(root, '.pin .bubble')!.textContent).toBe('1');
-  });
-
-  it('ignores the empty strips beside the image', async () => {
-    const root = await mount();
-    press(root, { clientX: MEDIA.x - 5, clientY: 300 });
-    expect(field(root)).toBeNull();
-    expect(root.querySelectorAll('.pin')).toHaveLength(0);
   });
 
   it('makes a pin below the drag threshold and a clamped box above it', async () => {
@@ -253,7 +260,7 @@ describe('placing annotations', () => {
     });
   });
 
-  it('drops an empty new pin and keeps typed text when the user clicks elsewhere', async () => {
+  it('drops empty new pins, keeps typed text on click elsewhere, and edits or deletes items', async () => {
     const root = await mount();
     press(root, at(10, 10));
     press(root, at(20, 20));
@@ -261,19 +268,18 @@ describe('placing annotations', () => {
     press(root, at(30, 30));
     expect(handle!.getSession().items.map((item) => item.comment)).toEqual(['kept']);
     expect(root.querySelectorAll('.pin')).toHaveLength(2);
-  });
 
-  it('edits and deletes an existing annotation', async () => {
-    const root = await mount();
-    annotate(root, 'first');
-    $(root, '.pin')!.click();
-    expect(field(root)!.value).toBe('first');
-    key(type(root, 'second'), 'Enter');
+    await resetMount();
+    const root2 = await mount();
+    annotate(root2, 'first');
+    $(root2, '.pin')!.click();
+    expect(field(root2)!.value).toBe('first');
+    key(type(root2, 'second'), 'Enter');
     expect(handle!.getSession().items[0]!.comment).toBe('second');
-    $(root, '.pin')!.click();
-    byLabel(root, 'Delete annotation').click();
+    $(root2, '.pin')!.click();
+    byLabel(root2, 'Delete annotation').click();
     expect(handle!.getSession().items).toEqual([]);
-    expect($(root, '.hint')!.textContent).toBe('Click or drag to annotate');
+    expect($(root2, '.hint')!.textContent).toBe('Click or drag to annotate');
   });
 
   it('does not accept points before the image is loaded', async () => {
@@ -291,9 +297,11 @@ describe('placing annotations', () => {
 });
 
 describe('comment field', () => {
-  it('leaves Enter to the input method while composing', async () => {
+  it('leaves Enter and Escape to the input method while composing', async () => {
     const root = await mount();
     press(root, at(50, 50));
+    expect(key(field(root)!, 'Escape', { isComposing: true }).defaultPrevented).toBe(false);
+    expect(field(root)).not.toBeNull();
     const input = type(root, 'ni');
     input.dispatchEvent(new CompositionEvent('compositionstart'));
     key(input, 'Enter');
@@ -307,13 +315,6 @@ describe('comment field', () => {
     await new Promise((resolve) => setTimeout(resolve));
     key(input, 'Enter');
     expect(handle!.getSession().items).toHaveLength(1);
-  });
-
-  it('keeps Escape for the input method while composing', async () => {
-    const root = await mount();
-    press(root, at(50, 50));
-    expect(key(field(root)!, 'Escape', { isComposing: true }).defaultPrevented).toBe(false);
-    expect(field(root)).not.toBeNull();
   });
 
   it('starts a new line on Shift+Enter and does not save blank text', async () => {
@@ -373,7 +374,7 @@ describe('leaving a note', () => {
     expect(comments()).toEqual(['first']);
   });
 
-  it('does not save an existing note without content', async () => {
+  it('restores emptied existing notes and blocks leaving an over-limit note', async () => {
     const root = await mount();
     annotate(root, 'kept');
     $(root, '.pin')!.click();
@@ -383,54 +384,52 @@ describe('leaving a note', () => {
     expect(notice(root)).toContain('restored');
     press(root, at(20, 20));
     expect(notice(root)).toBeNull();
-  });
 
-  it('keeps a note open that is too long, whatever the user does next', async () => {
-    const root = await mount();
-    press(root, at(50, 50));
-    type(root, 'x'.repeat(4001));
-    press(root, at(20, 20));
-    byLabel(root, 'Black out an area').click();
-    byLabel(root, 'Close annotator').click();
-    expect(field(root)!.value).toHaveLength(4001);
-    expect($(root, '.composer-status')!.textContent).toContain('Too long by 1 ');
-    type(root, 'x'.repeat(4000));
-    press(root, at(20, 20));
+    await resetMount();
+    const root2 = await mount();
+    press(root2, at(50, 50));
+    type(root2, 'x'.repeat(4001));
+    press(root2, at(20, 20));
+    byLabel(root2, 'Black out an area').click();
+    byLabel(root2, 'Close annotator').click();
+    expect(field(root2)!.value).toHaveLength(4001);
+    expect($(root2, '.composer-status')!.textContent).toContain('Too long by 1 ');
+    type(root2, 'x'.repeat(4000));
+    press(root2, at(20, 20));
     expect(comments()[0]).toHaveLength(4000);
   });
 
-  it('saves on a click beside the picture, but not when text is selected across the edge', async () => {
+  it('saves on backdrop clicks (not drag-selects) and transitions inert note cleanly', async () => {
     const root = await mount();
     press(root, at(50, 50));
     type(root, 'text');
-    const pointer = (target: Element, name: string) =>
+    const dispatch = (target: Element, name: string) =>
       target.dispatchEvent(new MouseEvent(name, { bubbles: true, composed: true }));
-    pointer(field(root)!, 'pointerdown');
-    pointer($(root, '.backdrop')!, 'click');
+    dispatch(field(root)!, 'pointerdown');
+    dispatch($(root, '.backdrop')!, 'click');
     expect(field(root)).not.toBeNull();
-    pointer($(root, '.backdrop')!, 'pointerdown');
-    pointer($(root, '.backdrop')!, 'click');
+    dispatch($(root, '.backdrop')!, 'pointerdown');
+    dispatch($(root, '.backdrop')!, 'click');
     expect(field(root)).toBeNull();
     expect(comments()).toEqual(['text']);
     expect(root.querySelectorAll('.pin')).toHaveLength(1);
-  });
 
-  it('shows the old note until the next one takes its place, or a box is drawn', async () => {
-    const root = await mount();
-    const boxes = () => [...root.querySelectorAll('.composer')].map((el) => el.hasAttribute('inert'));
-    press(root, at(50, 50));
-    type(root, 'one');
-    pointer(root, 'pointerdown', at(20, 20));
+    await resetMount();
+    const root2 = await mount();
+    const boxes = () => [...root2.querySelectorAll('.composer')].map((el) => el.hasAttribute('inert'));
+    press(root2, at(50, 50));
+    type(root2, 'one');
+    pointer(root2, 'pointerdown', at(20, 20));
     expect(comments()).toEqual(['one']);
     expect(boxes()).toEqual([true]);
-    pointer(root, 'pointerup', at(20, 20));
+    pointer(root2, 'pointerup', at(20, 20));
     expect(boxes()).toEqual([false]);
-    type(root, 'two');
-    pointer(root, 'pointerdown', at(60, 60));
-    pointer(root, 'pointermove', at(80, 80));
+    type(root2, 'two');
+    pointer(root2, 'pointerdown', at(60, 60));
+    pointer(root2, 'pointermove', at(80, 80));
     expect(comments()).toEqual(['one', 'two']);
     expect(boxes()).toEqual([]);
-    pointer(root, 'pointerup', at(80, 80));
+    pointer(root2, 'pointerup', at(80, 80));
     expect(boxes()).toEqual([false]);
   });
 
@@ -446,14 +445,6 @@ describe('leaving a note', () => {
     expect(comments()).toEqual(['one', 'two']);
     expect(shapes[0]).toEqual({ kind: 'pin', pointPct: { x: 50, y: 50 } });
     expect(shapes[1]).toEqual({ kind: 'pin', pointPct: { x: 55, y: 50 } });
-  });
-
-  it('speaks the language of the browser', async () => {
-    vi.spyOn(navigator, 'language', 'get').mockReturnValue('zh-TW');
-    const root = await mount({ language: 'auto' });
-    press(root, at(50, 50));
-    expect(field(root)!.placeholder).toBe('添加备注');
-    expect($(root, '.composer-submit')!.title).toBe('保存标注');
   });
 });
 
@@ -490,7 +481,7 @@ describe('leaving', () => {
     expect(document.querySelector('pinmark-annotator')).toBeNull();
   });
 
-  it('asks before throwing away annotations that are stored nowhere', async () => {
+  it('confirms close without draft restore, and clears dirty only after copying text (not screenshot)', async () => {
     const onClose = vi.fn();
     const root = await mount({ onClose });
     annotate(root, 'one');
@@ -503,32 +494,31 @@ describe('leaving', () => {
     await flush();
     byText(root, 'Discard').click();
     expect(onClose).toHaveBeenCalledExactlyOnceWith('dismissed');
-  });
 
-  it('asks despite a storage plugin when the host never restores drafts', async () => {
-    const onClose = vi.fn();
-    const root = await mount({ confirmClose: true, onClose }, [storage()]);
-    annotate(root, 'one');
-    byLabel(root, 'Close annotator').click();
+    await resetMount();
+    onClose.mockReset();
+    const root2 = await mount({ confirmClose: true, onClose }, [storage()]);
+    annotate(root2, 'one');
+    byLabel(root2, 'Close annotator').click();
     await flush();
     expect(onClose).not.toHaveBeenCalled();
     // The draft is stored here, so the question must not be about saving.
-    expect(root.querySelector('.hint')!.textContent).toBe('Close and lose your annotations?');
-    byText(root, 'Keep').click();
+    expect(root2.querySelector('.hint')!.textContent).toBe('Close and lose your annotations?');
+    byText(root2, 'Keep').click();
 
     // A picture without the annotations does not save them, their text does.
     write.mockImplementation(async ([item]) => {
       await Object.values((item as unknown as FakeClipboardItem).data)[0];
     });
-    choose(root, 'Copy screenshot');
+    choose(root2, 'Copy screenshot');
     await flush();
-    byLabel(root, 'Close annotator').click();
+    byLabel(root2, 'Close annotator').click();
     await flush();
     expect(onClose).not.toHaveBeenCalled();
-    byText(root, 'Keep').click();
-    choose(root, 'Copy text');
+    byText(root2, 'Keep').click();
+    choose(root2, 'Copy text');
     await flush();
-    byLabel(root, 'Close annotator').click();
+    byLabel(root2, 'Close annotator').click();
     await flush();
     expect(onClose).toHaveBeenCalledWith('dismissed');
   });
@@ -672,20 +662,28 @@ describe('sending', () => {
       await vi.advanceTimersByTimeAsync(5000);
     };
 
-    it.each(['Copy screenshot', 'Download screenshot', 'Copy numbered image', 'Download image, copy Markdown'])(
-      '"%s" makes it sent: one history entry, no draft, closed as sent',
-      async (label) => {
-        vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    it('any full-picture export completes sent state: one history entry, no draft, closed as sent', async () => {
+      vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+      for (const label of [
+        'Copy screenshot',
+        'Download screenshot',
+        'Copy numbered image',
+        'Download image, copy Markdown',
+      ]) {
+        if (handle) {
+          vi.useRealTimers();
+          await resetMount();
+        }
         const root = await sendWords();
         choose(root, label);
         await flush();
-        expect(store.pushHistory).toHaveBeenCalledTimes(1);
-        expect(store.clearDraft).toHaveBeenCalledTimes(1);
+        expect(store.pushHistory, label).toHaveBeenCalledTimes(1);
+        expect(store.clearDraft, label).toHaveBeenCalledTimes(1);
         await vi.advanceTimersByTimeAsync(5000);
-        expect(onClose).toHaveBeenCalledExactlyOnceWith('sent');
-        expect(store.pushHistory).toHaveBeenCalledTimes(1);
-      },
-    );
+        expect(onClose, label).toHaveBeenCalledExactlyOnceWith('sent');
+        expect(store.pushHistory, label).toHaveBeenCalledTimes(1);
+      }
+    });
 
     it('takes the picture as it is then, with an area that was hidden in between', async () => {
       const crop = vi.spyOn(compositor, 'crop');
@@ -699,7 +697,7 @@ describe('sending', () => {
       expect(onClose).toHaveBeenCalledExactlyOnceWith('sent');
     });
 
-    it('is not sent by a selected area, which is not the picture', async () => {
+    it('is not completed by a selected area crop or after a new annotation is added', async () => {
       const root = await sendWords();
       choose(root, 'Select an area…');
       press(root, at(10, 20), at(40, 60));
@@ -708,12 +706,12 @@ describe('sending', () => {
       expect(write).toHaveBeenCalledTimes(1);
       expect(store.pushHistory).not.toHaveBeenCalled();
       expect(onClose).not.toHaveBeenCalled();
-    });
 
-    it('is not sent when an annotation was added since: its words have not left', async () => {
-      const root = await sendWords();
-      annotate(root, 'two', 30, 30);
-      choose(root, 'Copy screenshot');
+      vi.useRealTimers();
+      await resetMount();
+      const root2 = await sendWords();
+      annotate(root2, 'two', 30, 30);
+      choose(root2, 'Copy screenshot');
       await settle();
       expect(write).toHaveBeenCalledTimes(1);
       expect(store.pushHistory).not.toHaveBeenCalled();
@@ -752,7 +750,7 @@ describe('sending', () => {
     expect(notice(root)).toBe('Sent');
   });
 
-  it('marks a preview that continues below the visible part', async () => {
+  it('tracks overflow scroll indicator and re-prepares when another output is chosen', async () => {
     const height = vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(900);
     const root = await mount();
     annotate(root, 'one');
@@ -764,13 +762,7 @@ describe('sending', () => {
     body.dispatchEvent(new Event('scroll'));
     expect(body.hasAttribute('data-more')).toBe(false);
     height.mockRestore();
-  });
 
-  it('prepares again when another output is chosen', async () => {
-    const root = await mount();
-    annotate(root, 'one');
-    byText(root, 'Send').click();
-    await flush();
     const select = $<HTMLSelectElement>(root, 'select')!;
     select.value = 'ai-clipboard-som';
     select.dispatchEvent(new Event('change'));
@@ -798,7 +790,7 @@ describe('exports', () => {
     expect(formatted.mock.calls[0]![0].items).toEqual([]);
   });
 
-  it('starts the PNG write inside the click, with the image still pending', async () => {
+  it('starts PNG and text clipboard writes synchronously inside the click', async () => {
     const root = await mount();
     annotate(root, 'one');
     byLabel(root, 'Export').click();
@@ -808,12 +800,11 @@ describe('exports', () => {
     expect(write).toHaveBeenCalledTimes(1);
     expect(written('image/png')).toBeInstanceOf(Promise);
     expect((await written('image/png')).type).toBe('image/png');
-  });
 
-  it('copies text through the same synchronous path', async () => {
-    const root = await mount();
-    annotate(root, 'one');
-    choose(root, 'Copy text');
+    await resetMount();
+    const root2 = await mount();
+    annotate(root2, 'one');
+    choose(root2, 'Copy text');
     expect(write).toHaveBeenCalledTimes(1);
     expect(await (await written('text/plain')).text()).toContain('1. (x: 50%, y: 50%) one');
   });
@@ -831,7 +822,7 @@ describe('exports', () => {
     expect(byLabel(root, 'Export').disabled).toBe(false);
   });
 
-  it('names the downloaded file in the Markdown and includes the environment', async () => {
+  it('downloads image with environment Markdown and still saves the file if clipboard refuses', async () => {
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
     const root = await mount({ environment: ENV });
     choose(root, 'Download image, copy Markdown');
@@ -842,6 +833,15 @@ describe('exports', () => {
     expect(text).toContain(`![${link.download}](${link.download})`);
     expect(text).toContain('## Environment');
     expect(text).not.toContain('/Users/');
+
+    await resetMount();
+    click.mockClear();
+    write.mockRejectedValue(new DOMException('denied', 'NotAllowedError'));
+    const root2 = await mount();
+    choose(root2, 'Download image, copy Markdown');
+    await flush();
+    expect(click).toHaveBeenCalledTimes(1);
+    expect(notice(root2)).toContain('blocked clipboard access');
   });
 
   describe('hiding an area while the picture is being drawn', () => {
@@ -869,35 +869,40 @@ describe('exports', () => {
       return blobs;
     }
 
-    it.each(['Copy numbered image', 'Copy screenshot'])('%s waits for the new picture', async (label) => {
-      const draws = drawSlowly();
-      const root = await mount();
-      annotate(root, 'one');
-      byLabel(root, 'Black out an area').click();
-      choose(root, label);
-      await flush();
-      expect(draws).toHaveLength(1);
-      press(root, at(10, 10), at(30, 30));
-      expect(handle!.getSession().frames[0]!.redactionMasks).toHaveLength(1);
-      draws[0]!();
-      expect(await (await written('image/png')).text()).toBe('1 hidden');
-      expect(draws).toHaveLength(2);
+    it('copy exports redraw when a black area is added mid-draw', async () => {
+      for (const label of ['Copy numbered image', 'Copy screenshot']) {
+        if (handle) await resetMount();
+        const draws = drawSlowly();
+        const root = await mount();
+        annotate(root, 'one');
+        byLabel(root, 'Black out an area').click();
+        choose(root, label);
+        await flush();
+        expect(draws, label).toHaveLength(1);
+        press(root, at(10, 10), at(30, 30));
+        expect(handle!.getSession().frames[0]!.redactionMasks, label).toHaveLength(1);
+        draws[0]!();
+        expect(await (await written('image/png')).text(), label).toBe('1 hidden');
+        expect(draws, label).toHaveLength(2);
+      }
     });
 
-    it.each(['Download screenshot', 'Download image, copy Markdown'])('%s does too', async (label) => {
-      const draws = drawSlowly();
-      const root = await mount();
-      const files = downloads();
-      byLabel(root, 'Black out an area').click();
-      choose(root, label);
-      await flush();
-      press(root, at(10, 10), at(30, 30));
-      draws[0]!();
-      await flush();
-      expect(await Promise.all(files.map((file) => file.text()))).toEqual(['1 hidden']);
-    });
+    it('download and selected-area exports redraw when masks are added or undone mid-draw', async () => {
+      for (const label of ['Download screenshot', 'Download image, copy Markdown']) {
+        if (handle) await resetMount();
+        const draws = drawSlowly();
+        const root = await mount();
+        const files = downloads();
+        byLabel(root, 'Black out an area').click();
+        choose(root, label);
+        await flush();
+        press(root, at(10, 10), at(30, 30));
+        draws[0]!();
+        await flush();
+        expect(await Promise.all(files.map((file) => file.text())), label).toEqual(['1 hidden']);
+      }
 
-    it('also for a selected area, and when an area is shown again', async () => {
+      await resetMount();
       const draws = drawSlowly();
       const root = await mount();
       const files = downloads();
@@ -915,28 +920,43 @@ describe('exports', () => {
     });
   });
 
-  it('still downloads the file when the clipboard refuses', async () => {
-    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
-    write.mockRejectedValue(new DOMException('denied', 'NotAllowedError'));
-    const root = await mount();
-    choose(root, 'Download image, copy Markdown');
-    await flush();
-    expect(click).toHaveBeenCalledTimes(1);
-    expect(notice(root)).toContain('blocked clipboard access');
-  });
-
-  it('explains a linked image without pixels and stops offering image exports', async () => {
+  it('explains blocked linked-image pixels without blaming the site when an output never asked', async () => {
+    const asset = { kind: 'url', url: 'https://cdn.example/a.png', reason: 'cors' } as const;
     write.mockImplementation(async ([item]) => {
       await Object.values((item as unknown as FakeClipboardItem).data)[0];
     });
-    const root = await mount({
-      frame: makeFrame({ asset: { kind: 'url', url: 'https://cdn.example/a.png', reason: 'cors' } }),
-    });
+    const root = await mount({ frame: makeFrame({ asset }) });
     choose(root, 'Copy screenshot');
     await flush();
     expect(notice(root)).toContain('does not allow reading its pixels');
     byLabel(root, 'Export').click();
     expect(byText(root, 'Copy screenshot').disabled).toBe(true);
+
+    await resetMount();
+    const textOnly: OutputPlugin = {
+      id: 'text-only',
+      kind: 'output',
+      label: 'Text only',
+      supports: ['sdk'],
+      deliver,
+      format: async () => ({ kind: 'bundle', text: 'just text' }),
+    };
+    write.mockImplementation(async ([item]) => {
+      await Object.values((item as unknown as FakeClipboardItem).data)[0];
+    });
+    const root2 = await mount(
+      { frame: makeFrame({ asset }), outputs: { send: 'text-only', annotated: 'text-only' } },
+      [textOnly],
+    );
+    annotate(root2, 'one');
+    byText(root2, 'Send').click();
+    await flush();
+    expect($(root2, '.payload')!.textContent).toContain('Text only: the image is not sent');
+    byText(root2, 'Back').click();
+    choose(root2, 'Copy numbered image');
+    await flush();
+    expect(notice(root2)).toContain('The pixels of this image are not available');
+    expect(root2.textContent).not.toContain('does not allow reading its pixels');
   });
 
   it('exports the whole image although the only annotation is a box', async () => {
@@ -952,34 +972,6 @@ describe('exports', () => {
     select.dispatchEvent(new Event('change'));
     await flush();
     expect(formatted.mock.calls.map(([session]) => session.items)).toEqual([[], []]);
-  });
-
-  it('says that a linked image is left out, without blaming its site for an output that never asked', async () => {
-    const asset = { kind: 'url', url: 'https://cdn.example/a.png', reason: 'cors' } as const;
-    const textOnly: OutputPlugin = {
-      id: 'text-only',
-      kind: 'output',
-      label: 'Text only',
-      supports: ['sdk'],
-      deliver,
-      format: async () => ({ kind: 'bundle', text: 'just text' }),
-    };
-    write.mockImplementation(async ([item]) => {
-      await Object.values((item as unknown as FakeClipboardItem).data)[0];
-    });
-    const root = await mount(
-      { frame: makeFrame({ asset }), outputs: { send: 'text-only', annotated: 'text-only' } },
-      [textOnly],
-    );
-    annotate(root, 'one');
-    byText(root, 'Send').click();
-    await flush();
-    expect($(root, '.payload')!.textContent).toContain('Text only: the image is not sent');
-    byText(root, 'Back').click();
-    choose(root, 'Copy numbered image');
-    await flush();
-    expect(notice(root)).toContain('The pixels of this image are not available');
-    expect(root.textContent).not.toContain('does not allow reading its pixels');
   });
 
   it('hands the selected area to the screenshot output as its only box', async () => {
@@ -1059,7 +1051,7 @@ describe('black areas', () => {
 });
 
 describe('P0.4 Escape repeat guard, deep shadow returnFocusTo & theme', () => {
-  it('ignores repeated top-level Escape keydowns so holding Esc never cascades', async () => {
+  it('ignores repeated Escape on both annotator and status views, and applies status theme', async () => {
     const onClose = vi.fn();
     const root = await mount({ onClose }, [storage()]);
     byLabel(root, 'Export').click();
@@ -1077,9 +1069,8 @@ describe('P0.4 Escape repeat guard, deep shadow returnFocusTo & theme', () => {
     key(window, 'Escape', { repeat: true });
     await flush();
     expect(onClose).not.toHaveBeenCalled();
-  });
 
-  it('guards mountAnnotatorStatus Escape against event.repeat and applies theme', () => {
+    await resetMount();
     const onCancel = vi.fn();
     const status = mountAnnotatorStatus(document.body, {
       theme: 'dark',
@@ -1587,5 +1578,352 @@ describe('RetakeBar flow, pendingFrame swap, HoverHighlight & Inspector', () => 
     expect($(root, '.inspector')).toBeNull();
     expect(inspectBtn.getAttribute('aria-expanded')).toBe('false');
     expect(document.querySelector('pinmark-annotator')).not.toBeNull();
+  });
+});
+
+describe('delivery resilience, history gating, clipboard handoff & no-compositor host', () => {
+  const wait = async (ms: number) => {
+    await vi.advanceTimersByTimeAsync(ms);
+    await flush();
+  };
+  const handoffOutput = (id = 'handoff-copy'): OutputPlugin => ({
+    id,
+    kind: 'output',
+    label: id,
+    supports: ['sdk'],
+    delivery: () => 'clipboard',
+    format: async (session, _o, { text, images }) => ({
+      kind: 'bundle',
+      text: text.formatAnnotatedMarkdown(session),
+      annotatedPng: await images.annotated(),
+    }),
+    outgoing: (payload) => (payload.kind === 'bundle' ? { kind: 'text', text: payload.text } : payload),
+    deliver,
+  });
+  const confirmSend = async (root: ShadowRoot) => {
+    $<HTMLButtonElement>(root, '.capsule .btn.primary')!.click();
+    await flush();
+    $<HTMLButtonElement>(root, '.preview footer .primary')!.click();
+  };
+
+  it('blocks Back, Escape and re-confirm during in-flight delivery, and Stop waiting aborts without closing', async () => {
+    vi.useFakeTimers();
+    const onClose = vi.fn();
+    let done = () => {};
+    deliver.mockImplementation(() => new Promise<void>((resolve) => (done = resolve)));
+    const root = await mount({ onClose });
+    annotate(root, 'one');
+    await confirmSend(root);
+    byText(root, 'Back')?.click();
+    await flush();
+    key(window, 'Escape');
+    await flush();
+    key(window, 'Enter', { metaKey: true });
+    await flush();
+    if (!$(root, '.preview')) await confirmSend(root);
+    key(window, 'Enter', { metaKey: true });
+    await flush();
+    expect(deliver).toHaveBeenCalledTimes(1);
+    expect($(root, '.preview')).not.toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    done();
+    await wait(3000);
+    expect(deliver).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledExactlyOnceWith('sent');
+
+    // Hanging delivery can be abandoned with Stop waiting -> aborts signal and keeps session open.
+    await resetMount();
+    onClose.mockReset();
+    let signal!: AbortSignal;
+    let finishHang = () => {};
+    deliver.mockImplementation((_p, opts) => {
+      signal = opts!.signal;
+      return new Promise<void>((resolve) => (finishHang = resolve));
+    });
+    const root2 = await mount({ onClose });
+    annotate(root2, 'one');
+    await confirmSend(root2);
+    await wait(5100);
+    byText(root2, 'Stop waiting').click();
+    await flush();
+    expect(signal.aborted).toBe(true);
+    expect($(root2, '.problem')!.textContent).toContain('may still');
+    finishHang();
+    await wait(3000);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(handle!.getSession().items).toHaveLength(1);
+    expect($(root2, '.preview')).not.toBeNull();
+  });
+
+  it('waits for slow/failing pushHistory on Escape and dialog close, retries via Save again, and skips recording after text-only Done', async () => {
+    vi.useFakeTimers();
+    const slowPush = (ms: number) =>
+      vi.fn(
+        (_s: unknown, signal: AbortSignal) =>
+          new Promise<void>((resolve, reject) => {
+            const t = setTimeout(resolve, ms);
+            signal.addEventListener('abort', () => (clearTimeout(t), reject(signal.reason)));
+          }),
+      );
+
+    // 1. Escape in handoff waits for a slow pushHistory store.
+    let stored = false;
+    const pushSlow = slowPush(4000);
+    const store1 = {
+      ...storage(),
+      pushHistory: (s: Readonly<AnnotationSession>, sig: AbortSignal) =>
+        pushSlow(s, sig).then(() => void (stored = true)),
+    };
+    const onClose = vi.fn(() => void host.dispose());
+    const root1 = await mount({ outputs: { send: 'handoff-copy' }, onClose }, [handoffOutput(), store1]);
+    annotate(root1, 'one');
+    await confirmSend(root1);
+    await wait(500);
+    expect($(root1, '.handoff')).not.toBeNull();
+    byText(root1, 'Copy image').click();
+    await flush();
+    key(window, 'Escape');
+    await wait(2000);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(root1.textContent).toContain('Saving to the history');
+    await wait(2500);
+    expect(stored).toBe(true);
+    expect(store1.clearDraft).toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledExactlyOnceWith('sent');
+
+    // 2. Failing pushHistory reports error, clears draft, and retries cleanly on "Save again".
+    await resetMount();
+    onClose.mockReset();
+    const pushFail = vi.fn().mockRejectedValueOnce(new Error('quota')).mockResolvedValue(undefined);
+    const store2 = { ...storage(), pushHistory: pushFail };
+    const root2 = await mount({ outputs: { send: 'handoff-copy' }, onClose }, [handoffOutput(), store2]);
+    annotate(root2, 'one');
+    await confirmSend(root2);
+    await wait(500);
+    expect(pushFail).not.toHaveBeenCalled();
+    byText(root2, 'Copy image').click();
+    await wait(500);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(root2.textContent).toContain('not saved to the history');
+    expect(store2.clearDraft).toHaveBeenCalled();
+    byText(root2, 'Save again').click();
+    await wait(5000);
+    expect(pushFail).toHaveBeenCalledTimes(2);
+    expect(root2.textContent).not.toContain('not saved to the history');
+    byText(root2, 'Done').click();
+    await wait(500);
+    expect(onClose).toHaveBeenCalledExactlyOnceWith('sent');
+
+    // 3. Done after text alone records nothing, keeps draft, and Escape closes as dismissed.
+    await resetMount();
+    onClose.mockReset();
+    const store3 = storage();
+    const root3 = await mount({ outputs: { send: 'handoff-copy' }, onClose }, [handoffOutput(), store3]);
+    annotate(root3, 'one');
+    await confirmSend(root3);
+    await wait(500);
+    byText(root3, 'Done').click();
+    await flush();
+    expect($(root3, '.preview')).toBeNull();
+    expect(notice(root3)!.replaceAll('\u00a0', ' ')).toBe(
+      'Text copied. The image is not copied yet. Press “Copy for AI” again, then copy the image.',
+    );
+    await wait(5000);
+    expect(store3.pushHistory).not.toHaveBeenCalled();
+    expect(store3.clearDraft).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(handle!.getSession().items).toHaveLength(1);
+    key(window, 'Escape');
+    await flush();
+    expect(onClose).toHaveBeenCalledExactlyOnceWith('dismissed');
+    expect(store3.pushHistory).not.toHaveBeenCalled();
+
+    // 4. Failing pushHistory without handoff stays open until Escape.
+    await resetMount();
+    onClose.mockReset();
+    const store4 = { ...storage(), pushHistory: vi.fn().mockRejectedValue(new Error('quota')) };
+    const root4 = await mount({ onClose }, [store4]);
+    annotate(root4, 'one');
+    await confirmSend(root4);
+    await wait(5000);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(notice(root4)).toContain('not saved to the history');
+    key(window, 'Escape');
+    await flush();
+    expect(onClose).toHaveBeenCalledExactlyOnceWith('sent');
+
+    // 5. External <dialog> close event waits for slow pushHistory before calling onClose.
+    await resetMount();
+    onClose.mockReset();
+    const dialog = document.body.appendChild(document.createElement('dialog'));
+    const store5 = { ...storage(), pushHistory: slowPush(3000) };
+    host = createPluginHost({ host: 'sdk', plugins: [...outputs(), handoffOutput(), store5], compositor });
+    await host.setup();
+    handle = mountAnnotator(dialog, {
+      host: 'sdk',
+      language: 'en',
+      frame: makeFrame({ id: 'g' }),
+      pluginHost: host,
+      outputs: { send: 'handoff-copy' },
+      onClose,
+    });
+    const root5 = document.querySelector('pinmark-annotator')!.shadowRoot!;
+    root5.querySelector('.media img')!.dispatchEvent(new Event('load'));
+    annotate(root5, 'one');
+    await confirmSend(root5);
+    await wait(500);
+    byText(root5, 'Copy image').click();
+    await flush();
+    dialog.dispatchEvent(new Event('close'));
+    await wait(1000);
+    expect(onClose).not.toHaveBeenCalled();
+    await wait(2500);
+    expect(onClose).toHaveBeenCalledExactlyOnceWith('sent');
+  });
+
+  it('locks concurrent handoff clipboard writes and updates the notice when a stalled write settles late', async () => {
+    vi.useFakeTimers();
+    let clipboard: string[] = [];
+    let writes: Array<{ type: string; land(): void }> = [];
+    let hold = false;
+    const installClipboard = () => {
+      clipboard = [];
+      writes = [];
+      hold = false;
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          write: ([item]: [FakeClipboardItem]) =>
+            new Promise<void>((resolve, reject) => {
+              const [type, content] = Object.entries(item.data)[0]!;
+              Promise.resolve(content).then((blob) => {
+                const land = async () => {
+                  clipboard.push(`${type}:${await blob.text()}`);
+                  resolve();
+                };
+                if (hold) writes.push({ type, land: () => void land() });
+                else void land();
+              }, reject);
+            }),
+        },
+      });
+    };
+
+    const openHandoff = async () => {
+      installClipboard();
+      const root = await mount({ outputs: { send: 'handoff-copy' } }, [handoffOutput()]);
+      annotate(root, 'one');
+      await confirmSend(root);
+      await wait(500);
+      hold = true;
+      return root;
+    };
+
+    // 1. A second clipboard write is ignored while the first is in flight.
+    const root1 = await openHandoff();
+    byText(root1, 'Copy image').click();
+    byText(root1, 'Copy text again').click();
+    await flush();
+    expect(writes.map(({ type }) => type)).toEqual(['image/png']);
+    writes[0]!.land();
+    await flush();
+    expect($(root1, '#preview-title')!.textContent).toContain('Image copied');
+
+    // 2. After a stall timeout it can retry, and a late earlier write still updates the notice.
+    await resetMount();
+    const root2 = await openHandoff();
+    byText(root2, 'Copy image').click();
+    await flush();
+    await wait(4100);
+    expect($(root2, '.preview')!.textContent).toContain('not responding');
+    byText(root2, 'Copy text again').click();
+    await flush();
+    expect(writes).toHaveLength(2);
+    writes[1]!.land();
+    await flush();
+    writes[0]!.land();
+    await flush();
+    expect(clipboard.at(-1)).toMatch(/^image/);
+    expect($(root2, '#preview-title')!.textContent).toContain('Image copied');
+  });
+
+  it('previews text-only and completes delivery on a host without a compositor, even beside a screenshot output', async () => {
+    vi.useFakeTimers();
+    const copied: string[] = [];
+    const optionalSom = (): OutputPlugin => {
+      let imageError: unknown;
+      return {
+        id: 'ai-clipboard-som',
+        kind: 'output',
+        label: 'Markdown',
+        supports: ['sdk'],
+        delivery: () => 'clipboard',
+        format: async (session, _o, { text, images }) => {
+          let annotatedPng: Blob | undefined;
+          imageError = undefined;
+          try {
+            annotatedPng = await images.annotated();
+          } catch (error) {
+            imageError = error;
+          }
+          return {
+            kind: 'bundle',
+            text: text.formatAnnotatedMarkdown(session),
+            ...(annotatedPng && { annotatedPng }),
+          };
+        },
+        outgoing: (payload) => (payload.kind === 'bundle' ? { kind: 'text', text: payload.text } : payload),
+        imageProblem: () => imageError,
+        deliver: async (payload) => {
+          if (payload.kind === 'bundle') copied.push(`text/plain:${payload.text}`);
+        },
+      };
+    };
+
+    // 1. No-compositor host shows text-only preview with no error banner.
+    host = createPluginHost({ host: 'sdk', plugins: [optionalSom()] });
+    await host.setup();
+    handle = mountAnnotator(document.body, {
+      host: 'sdk',
+      language: 'en',
+      frame: makeFrame(),
+      pluginHost: host,
+      outputs: { send: 'ai-clipboard-som' },
+    });
+    const root1 = document.querySelector('pinmark-annotator')!.shadowRoot!;
+    root1.querySelector('.media img')!.dispatchEvent(new Event('load'));
+    annotate(root1, 'one');
+    $<HTMLButtonElement>(root1, '.capsule .btn.primary')!.click();
+    await flush();
+    expect($(root1, '.problem')!.hidden).toBe(true);
+    expect($(root1, '.payload')!.textContent).toContain('Text only');
+    expect($(root1, '.preview footer .primary')!.textContent).toBe('Copy');
+
+    // 2. Even beside a screenshot output, text-only completes delivery and records history.
+    await resetMount();
+    const store = storage();
+    const onClose = vi.fn();
+    const screenshot = outputs().find((p) => p.id === 'screenshot-export')!;
+    host = createPluginHost({ host: 'sdk', plugins: [optionalSom(), screenshot, store] });
+    await host.setup();
+    handle = mountAnnotator(document.body, {
+      host: 'sdk',
+      language: 'en',
+      frame: makeFrame(),
+      pluginHost: host,
+      outputs: { send: 'ai-clipboard-som' },
+      onClose,
+    });
+    const root2 = document.querySelector('pinmark-annotator')!.shadowRoot!;
+    root2.querySelector('.media img')!.dispatchEvent(new Event('load'));
+    annotate(root2, 'one');
+    $<HTMLButtonElement>(root2, '.capsule .btn.primary')!.click();
+    await flush();
+    expect($(root2, '.payload')!.textContent).toContain('there is no image');
+    $<HTMLButtonElement>(root2, '.preview footer .primary')!.click();
+    await wait(5000);
+    expect(copied).toEqual([expect.stringContaining('one')]);
+    expect(store.pushHistory).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledExactlyOnceWith('sent');
   });
 });

@@ -29,21 +29,25 @@ describe('rebase', () => {
     items: session.items.map((item) => ({ ...item, enrichment })),
   };
 
-  it.each<[string[], boolean, AnnotationItem['enrichment']]>([
-    [[], true, {}],
-    [['env-context'], true, { extras: { 'env-context': { title: 'old' } } }],
-    [['mine'], false, { extras: { mine: { a: 1 } } }],
-    [['reader'], false, { dom: { status: 'matched', capturedAt: 1, matches: [match] } }],
-    [['reader'], true, { dom: enrichment.dom! }],
-  ])('with %j running and source files %s', (ids, sourceLocation, expected) => {
-    const enrichers = ids.map((id) => ({
-      id,
-      ...(id === 'reader' && { capabilities: ['read:dom' as const] }),
-    }));
-    const next = rebase(draft, frame('new'), { picture, enrichers, sourceLocation })!;
-    expect(next).not.toHaveProperty('environment');
-    expect(next.items.map((item) => item.enrichment)).toEqual([expected]);
-    expect(next.items[0]).toMatchObject({ comment: 'hi', frameId: 'new' });
+  it('rebases frame id and filters stored enrichment by active enrichers and sourceLocation', () => {
+    const cases: Array<[string[], boolean, AnnotationItem['enrichment']]> = [
+      [[], true, {}],
+      [['env-context'], true, { extras: { 'env-context': { title: 'old' } } }],
+      [['mine'], false, { extras: { mine: { a: 1 } } }],
+      [['reader'], false, { dom: { status: 'matched', capturedAt: 1, matches: [match] } }],
+      [['reader'], true, { dom: enrichment.dom! }],
+    ];
+    for (const [ids, sourceLocation, expected] of cases) {
+      const label = `${JSON.stringify(ids)}/sourceLocation=${sourceLocation}`;
+      const enrichers = ids.map((id) => ({
+        id,
+        ...(id === 'reader' && { capabilities: ['read:dom' as const] }),
+      }));
+      const next = rebase(draft, frame('new'), { picture, enrichers, sourceLocation })!;
+      expect(next, label).not.toHaveProperty('environment');
+      expect(next.items.map((item) => item.enrichment), label).toEqual([expected]);
+      expect(next.items[0], label).toMatchObject({ comment: 'hi', frameId: 'new' });
+    }
   });
 
   it('preserves and source-filters arrow toDom alongside dom', () => {

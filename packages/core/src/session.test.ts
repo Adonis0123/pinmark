@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { ValidationError } from './errors.js';
-import { formatAnnotatedMarkdown, formatImageEditPrompt, IMAGE_EDIT_PREAMBLE } from './formatters.js';
 import {
   addItem,
   addRedactionMask,
@@ -45,14 +44,18 @@ function threeItems(deps = makeDeps()): AnnotationSession {
 }
 
 describe('session state', () => {
-  it('uses injected ids and time', () => {
-    const s = createSession({ scopeKey: 'demo', frame, expiresAt: 5 }, makeDeps());
-    expect(s).toMatchObject({ id: 'id1', createdAt: 101, updatedAt: 101, revision: 0, expiresAt: 5 });
+  it('uses injected ids/time and adds items with increasing seq', () => {
+    const created = createSession({ scopeKey: 'demo', frame, expiresAt: 5 }, makeDeps());
+    expect(created).toMatchObject({
+      id: 'id1',
+      createdAt: 101,
+      updatedAt: 101,
+      revision: 0,
+      expiresAt: 5,
+    });
     expect(defaultIdGen()).toMatch(/^[0-9a-f]{32}$/);
     expect(defaultIdGen()).not.toBe(defaultIdGen());
-  });
 
-  it('adds items with increasing seq', () => {
     const s = threeItems();
     expect(s.items.map((i) => [i.id, i.seq, i.comment, i.revision])).toEqual([
       ['id2', 1, 'a', 0],
@@ -142,7 +145,7 @@ describe('setEnvironment', () => {
     title: 't',
   };
 
-  it('sets, replaces and removes without touching the old session', () => {
+  it('sets, replaces, removes, and validates environment without touching the old session', () => {
     const before = deepFreeze(createSession({ scopeKey: 'demo', frame }, makeDeps()));
     const set = deepFreeze(setEnvironment(before, env, { now: () => 500 }));
     expect(set).toMatchObject({ environment: env, revision: 1, updatedAt: 500 });
@@ -151,9 +154,7 @@ describe('setEnvironment', () => {
     expect(setEnvironment(set, { ...env, title: 'u' }).environment?.title).toBe('u');
     expect(setEnvironment(set, undefined)).not.toHaveProperty('environment');
     expect(addItem(set, { shape: pin, comment: '' }).environment).toBe(env);
-  });
 
-  it('rejects invalid data, also when validating a session', () => {
     const s = createSession({ scopeKey: 'demo', frame });
     expect(() => setEnvironment(s, { ...env, dpr: 0 })).toThrow(ValidationError);
     expect(() => validateSession({ ...s, environment: { ...env, dpr: 0 } })).toThrow(
@@ -204,16 +205,6 @@ describe('applyEnrichment', () => {
         patch: { extras },
       }),
     ).toThrow(ValidationError);
-  });
-});
-
-describe('session without annotations', () => {
-  it('goes through both formatters', () => {
-    const empty = createSession({ scopeKey: 'demo', frame });
-    expect(formatImageEditPrompt(empty)).toBe(IMAGE_EDIT_PREAMBLE);
-    const markdown = formatAnnotatedMarkdown(empty);
-    expect(markdown).toContain('No annotations. Screenshot only.');
-    expect(markdown).not.toContain('## Environment');
   });
 });
 

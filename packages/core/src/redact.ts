@@ -1,5 +1,5 @@
 import { isVerified } from './attachments.js';
-import { RedactionError } from './errors.js';
+import { assertNever, RedactionError } from './errors.js';
 import { fenceJson } from './fence.js';
 import { formatItemLine } from './format.js';
 import type { AnnotationSession, ImageAsset, OutputAttachment, OutputPayload } from './types.js';
@@ -787,15 +787,18 @@ function requireSafeImage(blob: Blob, declaredMime: string, policy: RedactionPol
 }
 
 function redactAsset(asset: ImageAsset, policy: RedactionPolicy, ctx: Context): ImageAsset {
-  if (asset.kind === 'url') {
-    if (policy.hasRedactionMasks) {
-      throw new RedactionError('A linked image cannot be masked; send text only or remove masks');
-    }
-    return { kind: 'url', url: redactUrl(asset.url, ctx.rules), reason: asset.reason };
+  switch (asset.kind) {
+    case 'url':
+      if (policy.hasRedactionMasks) {
+        throw new RedactionError('A linked image cannot be masked; send text only or remove masks');
+      }
+      return { kind: 'url', url: redactUrl(asset.url, ctx.rules), reason: asset.reason };
+    case 'blob':
+      requireSafeImage(asset.blob, asset.mime, policy);
+      return { kind: 'blob', blob: asset.blob, mime: asset.mime, source: asset.source };
+    default:
+      return assertNever(asset);
   }
-  if (asset.kind !== 'blob') throw new RedactionError('Unknown image asset kind');
-  requireSafeImage(asset.blob, asset.mime, policy);
-  return { kind: 'blob', blob: asset.blob, mime: asset.mime, source: asset.source };
 }
 
 /** Returns the ledger's own entry: blob and file name given by a plugin are not trusted. */
@@ -867,7 +870,7 @@ function redactPayload(
         }),
       };
     default:
-      throw new RedactionError('Unknown output payload kind');
+      return assertNever(payload);
   }
 }
 

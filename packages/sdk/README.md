@@ -278,11 +278,11 @@ receives holds all of it. Otherwise the user is told what stayed and keeps the a
 - **Comments.** Each one in one of two forms. These are also the only two that redaction leaves as the
   user wrote them.
   - As its line, from the start of a line to the end of one: `1. (x: 83%, y: 84.9%) comment`. It
-    counts in `text` and in any text inside the `metadata` of a multipart payload.
-    `helpers.text.formatAnnotatedMarkdown` and `formatImageEditPrompt` write these lines, and
-    `formatItemLine` of this package makes a single one.
-  - In the `metadata` of a multipart payload, as a `comment` field beside the `seq` of its
-    annotation: `{ seq: 1, comment: 'Make it warmer' }`.
+    counts in `text` and in any text inside the `metadata` of a `multipart` payload or the `data` of
+    a `json` payload. `helpers.text.formatAnnotatedMarkdown` and `formatImageEditPrompt` write these
+    lines, and `formatItemLine` of this package makes a single one.
+  - In the `metadata` of a `multipart` payload or the `data` of a `json` payload, as a `comment`
+    field beside the `seq` of its annotation: `{ seq: 1, comment: 'Make it warmer' }`.
 
   A line that is reworded, shortened, indented or ended with `\r\n` counts as missing. So does a
   `comment` field that is not exactly the comment, or one under another name.

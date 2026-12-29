@@ -130,14 +130,14 @@ pnpm test    # build, then every test
 pnpm lint
 ```
 
-How to contribute and how a release is made: [CONTRIBUTING.md](CONTRIBUTING.md). Changes per version: [CHANGELOG.md](CHANGELOG.md).
+Changes per version: [CHANGELOG.md](CHANGELOG.md).
 
 ## How it is built
 
 Five packages under `packages/` hold the source, and a sixth bundles them for npm.
 
-- `packages/core` owns the session model, geometry (including shared quadratic Bézier arrow math and direct-manipulation helpers), redaction, 32 KB prompt budgeting, JSON formatting, and plugin scheduling. It has no DOM access and no dependencies; ESLint enforces both. See [packages/core/README.md](packages/core/README.md).
-- `packages/browser` owns what needs a page: DOM hit testing and arrow-end resolution, magnetic target lookup, privacy field detection, Canvas 2D compositing, `getDisplayMedia` and injected `snapdom` viewport capture, console/request diagnostic collectors, and the IndexedDB store. See [packages/browser/README.md](packages/browser/README.md).
+- `packages/core` owns the session model, geometry (including shared quadratic Bézier arrow math and direct-manipulation helpers), redaction, 32 KB prompt budgeting, JSON formatting, and plugin scheduling. It has no DOM access and no dependencies; ESLint enforces both.
+- `packages/browser` owns what needs a page: DOM hit testing and arrow-end resolution, magnetic target lookup, privacy field detection, Canvas 2D compositing, `getDisplayMedia` and injected `snapdom` viewport capture, console/request diagnostic collectors, and the IndexedDB store.
 - `packages/ui` owns the layer people see: the canvas, arrows and direct manipulation, toolbar, Retake bar, magnetic hover highlight, Dev-Info Inspector, CSS-variable themes, note editor, and send preview, all inside a shadow root.
 - `packages/plugins-builtin` owns the 13 configurable built-in plugins (`capture`, `enricher`, `storage`, `output`). Nearly all of them can be switched on or off one by one.
 - `packages/sdk` owns the embeddable entry: `annotate`, `createAnnotator`, `setTheme`, and the default set of plugins. `packages/pinmark` has no source of its own and bundles all of it into `@adonis0123/pinmark`.

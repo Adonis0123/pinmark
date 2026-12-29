@@ -103,19 +103,22 @@ async function hostWith(
 describe('registration and lifecycle', () => {
   const ok = enricher('a', async () => ({}));
 
-  it.each<[string, unknown]>([
-    ['duplicate id', ok],
-    ['bad id', { ...ok, id: 'a b' }],
-    ['prototype id', { ...ok, id: '__proto__' }],
-    ['other host only', { ...ok, id: 'b', supports: ['extension'] }],
-    ['unknown host', { ...ok, id: 'b', supports: ['sdk', 'tv'] }],
-    ['unknown kind', { ...ok, id: 'b', kind: 'magic' }],
-    ['inherited kind', { ...ok, id: 'b', kind: 'toString' }],
-    ['missing method', { ...ok, id: 'b', enrichItem: undefined }],
-    ['unknown capability', { ...ok, id: 'b', capabilities: ['root'] }],
-  ])('rejects %s', (_name, plugin) => {
-    const host = createPluginHost({ host: 'sdk', plugins: [ok] });
-    expect(() => host.register(plugin as EnricherPlugin)).toThrow(PluginError);
+  it('rejects invalid plugin registrations', () => {
+    const cases: Array<[string, unknown]> = [
+      ['duplicate id', ok],
+      ['bad id', { ...ok, id: 'a b' }],
+      ['prototype id', { ...ok, id: '__proto__' }],
+      ['other host only', { ...ok, id: 'b', supports: ['extension'] }],
+      ['unknown host', { ...ok, id: 'b', supports: ['sdk', 'tv'] }],
+      ['unknown kind', { ...ok, id: 'b', kind: 'magic' }],
+      ['inherited kind', { ...ok, id: 'b', kind: 'toString' }],
+      ['missing method', { ...ok, id: 'b', enrichItem: undefined }],
+      ['unknown capability', { ...ok, id: 'b', capabilities: ['root'] }],
+    ];
+    for (const [name, plugin] of cases) {
+      const host = createPluginHost({ host: 'sdk', plugins: [ok] });
+      expect(() => host.register(plugin as EnricherPlugin), name).toThrow(PluginError);
+    }
   });
 
   it('sets up once, isolates failures and disposes in reverse order', async () => {
@@ -400,23 +403,17 @@ describe('storage', () => {
     expect(pushHistory).toHaveBeenCalledTimes(1);
   });
 
-  describe.each(['saveDraft', 'pushHistory'] as const)('%s', (write) => {
-    async function written(session: AnnotationSession): Promise<AnnotationSession> {
-      const keep = vi.fn(async (_session: AnnotationSession) => {});
-      const host = await hostWith([storage({ [write]: keep })], { compositor: compositor() });
-      await host[write](session);
-      expect(keep).toHaveBeenCalledTimes(1);
-      return keep.mock.calls[0]![0];
-    }
-
-    it('stores no query, fragment or user name of any address, on a page or an image', async () => {
-      const url = 'https://USER:PASS@a.example/path?token=QUERY#FRAGMENT';
-      const media: AnnotationFrame = {
-        ...frame(),
-        surface: { kind: 'media', mediaType: 'image', naturalW: 10, naturalH: 10, srcUrl: url },
-        asset: { kind: 'url', url, reason: 'cors' },
-      };
+  it('strips query, fragment and credentials from stored addresses in saveDraft and pushHistory', async () => {
+    const url = 'https://USER:PASS@a.example/path?token=QUERY#FRAGMENT';
+    const media: AnnotationFrame = {
+      ...frame(),
+      surface: { kind: 'media', mediaType: 'image', naturalW: 10, naturalH: 10, srcUrl: url },
+      asset: { kind: 'url', url, reason: 'cors' },
+    };
+    for (const write of ['saveDraft', 'pushHistory'] as const) {
       for (const start of [media, { ...frame(), surface: { ...PAGE, pageUrl: url } }]) {
+        const keep = vi.fn(async (_session: AnnotationSession) => {});
+        const host = await hostWith([storage({ [write]: keep })], { compositor: compositor() });
         const plain = addItem(createSession({ scopeKey: 'demo', frame: start }), {
           shape: { kind: 'pin', pointPct: { x: 60, y: 60 } },
           comment: 'hello',
@@ -426,11 +423,13 @@ describe('storage', () => {
           enrichment: { extras: { 'env-context': { ...ENV, url } } },
         }));
         const session = setEnvironment({ ...plain, items }, { ...ENV, url });
-        const stored = JSON.stringify(await written(session));
-        expect(stored).not.toMatch(/QUERY|FRAGMENT|USER|PASS/);
-        expect(stored).toContain('https://a.example/path');
+        await host[write](session);
+        expect(keep, write).toHaveBeenCalledTimes(1);
+        const stored = JSON.stringify(keep.mock.calls[0]![0]);
+        expect(stored, write).not.toMatch(/QUERY|FRAGMENT|USER|PASS/);
+        expect(stored, write).toContain('https://a.example/path');
       }
-    });
+    }
   });
 
   it('does not write a draft that went out of date while hidden areas were painted over', async () => {
@@ -517,26 +516,27 @@ describe('page facts and output plugins', () => {
     return { seen, text: payload.kind === 'bundle' ? payload.text : '' };
   }
 
-  it('do not reach one while there is no environment', async () => {
-    const { seen, text } = await seenBy(pageSession());
-    for (const fact of FACTS) expect(seen + text).not.toContain(fact);
-    expect(text).toContain('hello');
-  });
+  it('withholds page facts without a valid environment, including broken env-context extras', async () => {
+    const bare = await seenBy(pageSession());
+    for (const fact of FACTS) expect(bare.seen + bare.text).not.toContain(fact);
+    expect(bare.text).toContain('hello');
 
-  it('do not reach one through a broken environment of an item, unlike other extras', async () => {
     const broken = { ...ENV, dpr: 'BROKEN' };
-    const { seen } = await seenBy(pageSession({ 'env-context': broken, own: { note: 'OWN' } }));
-    for (const fact of [...FACTS, 'BROKEN']) expect(seen).not.toContain(fact);
-    expect(seen).toContain('OWN');
+    const withBroken = await seenBy(pageSession({ 'env-context': broken, own: { note: 'OWN' } }));
+    for (const fact of [...FACTS, 'BROKEN']) expect(withBroken.seen).not.toContain(fact);
+    expect(withBroken.seen).toContain('OWN');
   });
 
-  it.each([
-    ['of the session', () => setEnvironment(pageSession(), ENV)],
-    ['of an item', () => pageSession({ 'env-context': ENV })],
-  ])('are there with an environment %s', async (_name, session) => {
-    const { seen, text } = await seenBy(session());
-    for (const fact of FACTS) expect(seen).toContain(fact);
-    expect(text).toContain('PAGE_TITLE');
+  it('exposes page facts when an environment exists on the session or an item', async () => {
+    const sources: Array<[string, () => AnnotationSession]> = [
+      ['of the session', () => setEnvironment(pageSession(), ENV)],
+      ['of an item', () => pageSession({ 'env-context': ENV })],
+    ];
+    for (const [name, session] of sources) {
+      const { seen, text } = await seenBy(session());
+      for (const fact of FACTS) expect(seen, name).toContain(fact);
+      expect(text, name).toContain('PAGE_TITLE');
+    }
   });
 
   it('leave a picture and the name its host gave it alone', async () => {
@@ -556,25 +556,18 @@ describe('page facts and output plugins', () => {
 describe('output', () => {
   const text = async (): Promise<OutputPayload> => ({ kind: 'text', text: 'https://a.com/?t=1' });
 
-  it('runs format, redaction and delivery in order', async () => {
+  it('runs format, redaction and delivery in order, calling deliver synchronously', async () => {
     const deliver = vi.fn(async () => 'sent');
     const host = await hostWith([output(text, deliver)]);
     const session = newSession();
     const prepared = await host.prepareOutput('out', session);
     expect(prepared.payload).toEqual({ kind: 'text', text: 'https://a.com/?t=REDACTED' });
     expect(deliver).not.toHaveBeenCalled();
-    expect(await host.deliverOutput(prepared)).toBe('sent');
-    expect(deliver).toHaveBeenCalledWith(prepared.payload, { signal: expect.any(AbortSignal) });
-    expect(await host.runOutput('out', session)).toBe('sent');
-  });
-
-  it('calls deliver synchronously', async () => {
-    const deliver = vi.fn(async () => 'sent');
-    const host = await hostWith([output(text, deliver)]);
-    const prepared = await host.prepareOutput('out', newSession());
     const pending = host.deliverOutput(prepared);
     expect(deliver).toHaveBeenCalledTimes(1);
-    await pending;
+    expect(await pending).toBe('sent');
+    expect(deliver).toHaveBeenCalledWith(prepared.payload, { signal: expect.any(AbortSignal) });
+    expect(await host.runOutput('out', session)).toBe('sent');
   });
 
   it('never delivers when redaction fails', async () => {
@@ -627,7 +620,7 @@ describe('output', () => {
     }
   });
 
-  it('gives untyped compositor results a type in every branch', async () => {
+  it('normalizes untyped compositor blobs and exports unmasked/empty sessions untouched', async () => {
     const untyped = async () => new Blob(['x']);
     const draw: ImageCompositor = { redact: untyped, annotate: untyped, crop: untyped };
     const region = { x: 0, y: 0, w: 10, h: 10 };
@@ -666,9 +659,7 @@ describe('output', () => {
       expect(blobs.length).toBeGreaterThan(0);
       expect(blobs.map((b) => b.type)).toEqual(blobs.map(() => 'image/png'));
     }
-  });
 
-  it('returns the original bytes without masks and exports a session without items', async () => {
     const deliver = vi.fn<OutputPlugin<unknown>['deliver']>(async () => 'sent');
     const host = await hostWith([
       output(
@@ -689,7 +680,7 @@ describe('output', () => {
     });
   });
 
-  it('wraps format and deliver failures and keeps the session', async () => {
+  it('wraps format/deliver failures, stops on abort, and rejects unknown item ids', async () => {
     const session = newSession();
     const copy = structuredClone(session);
     const cause = new Error('offline');
@@ -706,13 +697,11 @@ describe('output', () => {
     for (const [plugin, phase] of cases) {
       const host = await hostWith([plugin]);
       const error = await host.runOutput('out', session).catch((e: unknown) => e);
-      expect(error).toBeInstanceOf(OutputError);
-      expect(error).toMatchObject({ phase, pluginId: 'out', cause });
+      expect(error, phase).toBeInstanceOf(OutputError);
+      expect(error, phase).toMatchObject({ phase, pluginId: 'out', cause });
     }
     expect(session).toEqual(copy);
-  });
 
-  it('stops on abort and rejects unknown item ids', async () => {
     const deliver = vi.fn(async () => 'sent');
     const host = await hostWith([output(text, deliver)]);
     const signal = AbortSignal.abort();

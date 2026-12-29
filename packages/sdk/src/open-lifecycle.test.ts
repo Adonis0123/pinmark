@@ -94,16 +94,19 @@ afterEach(async () => {
 });
 
 describe('leaving while opening', () => {
-  it.each(['close', 'destroy'] as const)('%s while a draft loads frees the frame', async (how) => {
-    const draft = deferred<null>();
-    const { open } = create({ plugins: [capturing(), output, storage(() => draft.promise)] });
-    const opened = open();
-    await vi.waitFor(() => expect(live.size).toBe(1));
-    await annotator[how]();
-    draft.resolve(null);
-    await opened;
-    expect(live.size).toBe(0);
-    expect(layers()).toHaveLength(0);
+  it('close and destroy while a draft loads both free the frame', async () => {
+    for (const how of ['close', 'destroy'] as const) {
+      const draft = deferred<null>();
+      const { open } = create({ plugins: [capturing(), output, storage(() => draft.promise)] });
+      const opened = open();
+      await vi.waitFor(() => expect(live.size, how).toBe(1));
+      await annotator[how]();
+      draft.resolve(null);
+      await opened;
+      expect(live.size, how).toBe(0);
+      expect(layers(), how).toHaveLength(0);
+      await annotator.destroy();
+    }
   });
 
   it('frees a frame that arrives in the same moment as close', async () => {
@@ -220,22 +223,19 @@ describe('pasting into the page', () => {
     return event;
   }
 
-  it('finds the first image or nothing', () => {
+  it('extracts pasted images, stays off by default, and ignores text fields or non-images when enabled', async () => {
     expect(imageFromDataTransfer(transfer(note, png))?.name).toBe('a.png');
     expect(imageFromDataTransfer(transfer(note))).toBeNull();
     expect(imageFromDataTransfer(null)).toBeNull();
-    const event = new ClipboardEvent('paste', { clipboardData: transfer(png) });
-    expect(imageFromClipboardEvent(event)?.type).toBe('image/png');
-  });
+    const clipEvent = new ClipboardEvent('paste', { clipboardData: transfer(png) });
+    expect(imageFromClipboardEvent(clipEvent)?.type).toBe('image/png');
 
-  it('is off by default', async () => {
     create();
     expect(paste(document.body, transfer(png)).defaultPrevented).toBe(false);
     await flush();
     expect(annotator.isActive()).toBe(false);
-  });
+    await annotator.destroy();
 
-  it('opens a pasted image when switched on, but leaves text fields and other content alone', async () => {
     const plugin = capturing();
     create({ openOnPaste: true, plugins: [plugin, output] });
     const input = document.body.appendChild(document.createElement('input'));

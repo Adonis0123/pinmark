@@ -10,6 +10,7 @@
     "build": "pnpm -r build && pnpm --filter @adonis0123/pinmark bundle",
     "build:npm": "pnpm --filter \"@ua/sdk...\" build && pnpm --filter @adonis0123/pinmark bundle",
     "dev": "pnpm -r build && pnpm --filter @ua/demo dev --open",
+    "dev:acceptance": "pnpm -r build && (node apps/demo/scripts/serve-origins.ts & pid=$!; trap 'kill $pid 2>/dev/null' EXIT INT TERM; pnpm --filter @ua/demo dev --open /acceptance.html)",
     "test": "pnpm build && pnpm -r test",
     "lint": "pnpm -r lint",
     "typecheck": "pnpm -r typecheck"

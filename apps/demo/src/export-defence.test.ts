@@ -96,8 +96,8 @@ function annotated(): AnnotationSession {
 
 /** Everything that reached the clipboard or the download folder. */
 let sent: Array<{ via: 'clipboard' | 'download'; blob: Blob; name?: string }>;
-let host: PluginHost;
-let handle: AnnotatorHandle;
+let host: PluginHost | null = null;
+let handle: AnnotatorHandle | null = null;
 let ui: ShadowRoot;
 
 type OpenOptions = {
@@ -138,6 +138,24 @@ async function open(session: AnnotationSession, options: OpenOptions = {}) {
   });
   ui = document.querySelector('pinmark-annotator')!.shadowRoot!;
   ui.querySelector('.media img')!.dispatchEvent(new Event('load'));
+}
+
+async function withOpened(
+  session: AnnotationSession,
+  run: () => Promise<void>,
+  options: OpenOptions = {},
+): Promise<void> {
+  sent = [];
+  await open(session, options);
+  try {
+    await run();
+  } finally {
+    handle?.destroy();
+    handle = null;
+    await host?.dispose();
+    host = null;
+    document.body.replaceChildren();
+  }
 }
 
 const button = (name: string) => {
@@ -215,8 +233,10 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  handle.destroy();
-  await host.dispose();
+  handle?.destroy();
+  handle = null;
+  await host?.dispose();
+  host = null;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   document.body.replaceChildren();
@@ -231,46 +251,58 @@ describe('what leaves the page', () => {
     'Send, then copy the image': { texts: 1, pictures: 1 },
   };
 
-  it.each(Object.keys(PATHS))('%s sends redacted text and redrawn pictures', async (path) => {
-    await open(annotated());
-    await PATHS[path]!();
-    const [text, images] = [await texts(), await pictures()];
-    expect({ texts: text.length, pictures: images.length }).toEqual(EXPECTED[path]);
-    for (const value of text) {
-      expect(value).not.toContain(SECRET);
-      // Proof that the page data was really in there and lost only its secret.
-      expect(value.match(/\/invite/g)!.length).toBeGreaterThanOrEqual(3);
-      expect(value).toContain('1. (x: 40%, y: 50%) first');
-      expect(value).toContain('2. (x: 70%, y: 50%) second');
+  it('redacts text and redraws masked pictures across all 5 export paths, preview, and screenshot exports', async () => {
+    for (const path of Object.keys(PATHS)) {
+      await withOpened(annotated(), async () => {
+        await PATHS[path]!();
+        const [text, images] = [await texts(), await pictures()];
+        expect({ texts: text.length, pictures: images.length }, path).toEqual(EXPECTED[path]);
+        for (const value of text) {
+          expect(value, path).not.toContain(SECRET);
+          // Proof that the page data was really in there and lost only its secret.
+          expect(value.match(/\/invite/g)!.length, path).toBeGreaterThanOrEqual(3);
+          expect(value, path).toContain('1. (x: 40%, y: 50%) first');
+          expect(value, path).toContain('2. (x: 70%, y: 50%) second');
+        }
+        for (const value of images) {
+          expect(value, path).toBe(`annotate 2 masks=${JSON.stringify([MASK])}`);
+        }
+      });
     }
-    for (const value of images) expect(value).toBe(`annotate 2 masks=${JSON.stringify([MASK])}`);
-  });
 
-  it('shows and sends the redrawn picture in the preview, never the original', async () => {
-    await open(annotated());
-    const deliver = vi.spyOn(host, 'deliverOutput');
-    await PATHS.Send!();
-    const { payload } = deliver.mock.calls[0]![0];
-    if (payload.kind !== 'bundle') throw new Error('Expected a bundle');
-    expect(await payload.annotatedPng!.text()).toContain(JSON.stringify([MASK]));
-    expect(payload.text).not.toContain(SECRET);
-  });
-
-  it.each(['Copy screenshot', 'Download screenshot'])('%s leaves the mask on', async (label) => {
-    await open(annotated());
-    await exportWith(label);
-    expect(await pictures()).toEqual([`redact masks=${JSON.stringify([MASK])}`]);
-  });
-
-  it.each(Object.keys(PATHS))('%s sends nothing when the redaction fails', async (path) => {
-    const isSensitivePathSegment = vi.fn(() => {
-      throw new Error('broken rule');
+    await withOpened(annotated(), async () => {
+      const deliver = vi.spyOn(host!, 'deliverOutput');
+      await PATHS.Send!();
+      const { payload } = deliver.mock.calls[0]![0];
+      if (payload.kind !== 'bundle') throw new Error('Expected a bundle');
+      expect(await payload.annotatedPng!.text()).toContain(JSON.stringify([MASK]));
+      expect(payload.text).not.toContain(SECRET);
     });
-    await open(annotated(), { redactionRules: { isSensitivePathSegment } });
-    await PATHS[path]!();
-    expect(isSensitivePathSegment).toHaveBeenCalled();
-    expect(sent).toEqual([]);
-    expect(ui.querySelector('.notice, .problem:not([hidden])')?.textContent).toBeTruthy();
+
+    for (const label of ['Copy screenshot', 'Download screenshot']) {
+      await withOpened(annotated(), async () => {
+        await exportWith(label);
+        expect(await pictures(), label).toEqual([`redact masks=${JSON.stringify([MASK])}`]);
+      });
+    }
+  });
+
+  it('sends nothing across all 5 export paths when redaction throws', async () => {
+    for (const path of Object.keys(PATHS)) {
+      const isSensitivePathSegment = vi.fn(() => {
+        throw new Error('broken rule');
+      });
+      await withOpened(
+        annotated(),
+        async () => {
+          await PATHS[path]!();
+          expect(isSensitivePathSegment, path).toHaveBeenCalled();
+          expect(sent, path).toEqual([]);
+          expect(ui.querySelector('.notice, .problem:not([hidden])')?.textContent, path).toBeTruthy();
+        },
+        { redactionRules: { isSensitivePathSegment } },
+      );
+    }
   });
 });
 
@@ -300,53 +332,75 @@ describe('what core stops when a plugin does not care', () => {
   });
   const outputs = { send: 'careless', text: 'careless', annotated: 'careless' };
 
-  it.each(Object.keys(PATHS))('%s: raw page text loses its secret', async (path) => {
-    await open(annotated(), { plugin: careless(false), outputs });
-    await PATHS[path]!();
-    expect(sent.length).toBeGreaterThan(0);
-    for (const value of await texts()) {
-      expect(value.endsWith('Join /invite | Open /invite | https://shop.example/invite')).toBe(true);
-      expect(value).not.toContain(SECRET);
+  it('redacts raw page text and blocks original pictures across all 5 export paths', async () => {
+    for (const path of Object.keys(PATHS)) {
+      await withOpened(
+        annotated(),
+        async () => {
+          await PATHS[path]!();
+          expect(sent.length, `${path} (raw text)`).toBeGreaterThan(0);
+          for (const value of await texts()) {
+            expect(
+              value.endsWith('Join /invite | Open /invite | https://shop.example/invite'),
+              path,
+            ).toBe(true);
+            expect(value, path).not.toContain(SECRET);
+          }
+          for (const value of await pictures()) {
+            expect(value, path).toContain(JSON.stringify([MASK]));
+          }
+        },
+        { plugin: careless(false), outputs },
+      );
     }
-    for (const value of await pictures()) expect(value).toContain(JSON.stringify([MASK]));
-  });
 
-  it.each(Object.keys(PATHS))('%s: the original picture blocks everything', async (path) => {
-    await open(annotated(), { plugin: careless(true), outputs });
-    await PATHS[path]!();
-    expect(sent).toEqual([]);
+    for (const path of Object.keys(PATHS)) {
+      await withOpened(
+        annotated(),
+        async () => {
+          await PATHS[path]!();
+          expect(sent, `${path} (original picture)`).toEqual([]);
+        },
+        { plugin: careless(true), outputs },
+      );
+    }
   });
 
   it('webhook: neither the metadata nor the files hold anything hidden', async () => {
     const httpFetch = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));
-    await open(annotated(), { httpFetch, outputs: { send: 'webhook-multipart' } });
-    await PATHS.Send!();
-    const form = httpFetch.mock.calls[0]![1]!.body as FormData;
-    const metadata = String(form.get('metadata'));
-    expect(metadata).toContain('https://shop.example/invite');
-    expect(metadata).not.toContain(SECRET);
-    const files = [...form.values()].filter((value) => typeof value !== 'string');
-    expect(files.length).toBe(4);
-    for (const file of files) expect(await file.text()).toContain(JSON.stringify([MASK]));
+    await withOpened(
+      annotated(),
+      async () => {
+        await PATHS.Send!();
+        const form = httpFetch.mock.calls[0]![1]!.body as FormData;
+        const metadata = String(form.get('metadata'));
+        expect(metadata).toContain('https://shop.example/invite');
+        expect(metadata).not.toContain(SECRET);
+        const files = [...form.values()].filter((value) => typeof value !== 'string');
+        expect(files.length).toBe(4);
+        for (const file of files) expect(await file.text()).toContain(JSON.stringify([MASK]));
+      },
+      { httpFetch, outputs: { send: 'webhook-multipart' } },
+    );
   });
 });
 
 describe('a session without annotations', () => {
-  it('exports the screenshot with its environment, redacted', async () => {
-    await open(createSession({ scopeKey: 's', frame: viewportFrame([]) }));
-    expect(sendButton().disabled).toBe(true);
-    await PATHS['Download image, copy Markdown']!();
-    expect(await pictures()).toEqual(['annotate 0 masks=[]']);
-    const [text] = await texts();
-    expect(text).toContain('## Environment');
-    expect(text).toContain('Asia/Shanghai');
-    expect(text).not.toContain(SECRET);
-  });
+  it('exports the screenshot with redacted environment and copies untouched when unmasked', async () => {
+    await withOpened(createSession({ scopeKey: 's', frame: viewportFrame([]) }), async () => {
+      expect(sendButton().disabled).toBe(true);
+      await PATHS['Download image, copy Markdown']!();
+      expect(await pictures()).toEqual(['annotate 0 masks=[]']);
+      const [text] = await texts();
+      expect(text).toContain('## Environment');
+      expect(text).toContain('Asia/Shanghai');
+      expect(text).not.toContain(SECRET);
+    });
 
-  it('copies the untouched screenshot when nothing has to be hidden', async () => {
-    await open(createSession({ scopeKey: 's', frame: viewportFrame([]) }));
-    await exportWith('Copy screenshot');
-    expect(await pictures()).toEqual([ORIGINAL]);
+    await withOpened(createSession({ scopeKey: 's', frame: viewportFrame([]) }), async () => {
+      await exportWith('Copy screenshot');
+      expect(await pictures()).toEqual([ORIGINAL]);
+    });
   });
 });
 
@@ -378,28 +432,33 @@ describe('reference images of the user', () => {
     'Send, then copy the image': true,
   };
 
-  it.each(Object.keys(PATHS))('%s keeps every promise at once', async (path) => {
-    await open(await withReferences());
-    await PATHS[path]!();
-    const references = sent.filter(isReference);
-    expect(references.map(({ name }) => name)).toEqual(
-      LEAVES[path] ? ['ref-3-1.png', 'ref-3-2.jpg'] : [],
-    );
-    for (const [i, { blob }] of references.entries()) {
-      expect([...new Uint8Array(await blob.arrayBuffer())]).toEqual([...BYTES[i]!]);
-      expect('name' in blob).toBe(false);
+  it('keeps every promise across all 5 export paths', async () => {
+    for (const path of Object.keys(PATHS)) {
+      await withOpened(await withReferences(), async () => {
+        await PATHS[path]!();
+        const references = sent.filter(isReference);
+        expect(references.map(({ name }) => name), path).toEqual(
+          LEAVES[path] ? ['ref-3-1.png', 'ref-3-2.jpg'] : [],
+        );
+        for (const [i, { blob }] of references.entries()) {
+          expect([...new Uint8Array(await blob.arrayBuffer())], path).toEqual([...BYTES[i]!]);
+          expect('name' in blob, path).toBe(false);
+        }
+        // The picture of the page is still the redrawn one.
+        const own = sent.filter((entry) => !isReference(entry) && entry.blob.type === 'image/png');
+        for (const { blob } of own) {
+          expect(await blob.text(), path).toBe(`annotate 3 masks=${JSON.stringify([MASK])}`);
+        }
+        for (const text of await texts()) {
+          expect(text, path).not.toContain(SECRET);
+          expect(text, path).toContain('3. (x: 20%, y: 80%) third\n   - Reference image: ref-3-1.png');
+        }
+        const everything = [...(await texts()), ...sent.map(({ name }) => name ?? '')].join('\n');
+        for (const part of ['bob', 'corp', 'quilt', 'button']) {
+          expect(everything, path).not.toContain(part);
+        }
+      });
     }
-    // The picture of the page is still the redrawn one.
-    const own = sent.filter((entry) => !isReference(entry) && entry.blob.type === 'image/png');
-    for (const { blob } of own) {
-      expect(await blob.text()).toBe(`annotate 3 masks=${JSON.stringify([MASK])}`);
-    }
-    for (const text of await texts()) {
-      expect(text).not.toContain(SECRET);
-      expect(text).toContain('3. (x: 20%, y: 80%) third\n   - Reference image: ref-3-1.png');
-    }
-    const everything = [...(await texts()), ...sent.map(({ name }) => name ?? '')].join('\n');
-    for (const part of ['bob', 'corp', 'quilt', 'button']) expect(everything).not.toContain(part);
   });
 });
 
@@ -420,9 +479,8 @@ describe('pixels under a mask', () => {
   };
   const real: ImageCompositor = { redact: draw, annotate: draw, crop: draw };
 
-  it.each(['Copy screenshot', 'Copy numbered image', 'Download image, copy Markdown'])(
-    '%s: black inside, untouched outside',
-    async (label) => {
+  it('black inside, untouched outside across all image exports', async () => {
+    for (const label of ['Copy screenshot', 'Copy numbered image', 'Download image, copy Markdown']) {
       const frame = viewportFrame([AREA]);
       const blob = new Blob([PIXELS], { type: 'image/png' });
       const session = addItem(
@@ -432,20 +490,25 @@ describe('pixels under a mask', () => {
         }),
         { shape: { kind: 'pin', pointPct: { x: 50, y: 50 } }, comment: 'c' },
       );
-      await open(session, { compositor: real });
-      await exportWith(label);
-      const [picture] = sent.filter((entry) => entry.blob.type === 'image/png');
-      const out = new Uint8Array(await picture!.blob.arrayBuffer());
-      expect(out).toHaveLength(PIXELS.length);
-      const wrong: string[] = [];
-      for (let y = 0; y < SIZE.height; y++) {
-        for (let x = 0; x < SIZE.width; x++) {
-          const at = (y * SIZE.width + x) * 4;
-          const expected = isMasked(x, y) ? [0, 0, 0, 255] : [...PIXELS.slice(at, at + 4)];
-          if (String([...out.slice(at, at + 4)]) !== String(expected)) wrong.push(`${x},${y}`);
-        }
-      }
-      expect(wrong).toEqual([]);
-    },
-  );
+      await withOpened(
+        session,
+        async () => {
+          await exportWith(label);
+          const [picture] = sent.filter((entry) => entry.blob.type === 'image/png');
+          const out = new Uint8Array(await picture!.blob.arrayBuffer());
+          expect(out, label).toHaveLength(PIXELS.length);
+          const wrong: string[] = [];
+          for (let y = 0; y < SIZE.height; y++) {
+            for (let x = 0; x < SIZE.width; x++) {
+              const at = (y * SIZE.width + x) * 4;
+              const expected = isMasked(x, y) ? [0, 0, 0, 255] : [...PIXELS.slice(at, at + 4)];
+              if (String([...out.slice(at, at + 4)]) !== String(expected)) wrong.push(`${x},${y}`);
+            }
+          }
+          expect(wrong, label).toEqual([]);
+        },
+        { compositor: real },
+      );
+    }
+  });
 });

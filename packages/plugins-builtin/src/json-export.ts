@@ -1,14 +1,16 @@
 import type { OutputPlugin, Wordings } from '@ua/core';
 import { createBrowserClipboard, saveWithAnchor } from './browser-io.js';
 import type { PluginConfig } from './config-schema.js';
-import type { PluginMeta } from './meta.js';
-import { named, pluginBase } from './meta.js';
+import { definePluginMeta, named, pluginBase } from './meta.js';
 import { delivering, jsonFilename, outputFailure, saving } from './output-shared.js';
 import type { ClipboardPort, SaveFile } from './ports.js';
 
 export type JsonExportAction = 'copy-json' | 'download';
 
-const ACTIONS: readonly JsonExportAction[] = ['copy-json', 'download'];
+const ACTIONS = ['copy-json', 'download'] as const satisfies readonly [
+  JsonExportAction,
+  ...JsonExportAction[],
+];
 
 const JSON_NOT_COPIED: Wordings = {
   en: 'The JSON could not be copied',
@@ -20,7 +22,7 @@ const JSON_NOT_SAVED: Wordings = {
   zh: 'JSON 文件无法保存',
 };
 
-export const jsonExportMeta = {
+export const jsonExportMeta = definePluginMeta({
   id: 'json-export',
   kind: 'output',
   ...named(
@@ -47,7 +49,7 @@ export const jsonExportMeta = {
       },
     },
   },
-} satisfies PluginMeta;
+});
 
 export type JsonExportReceipt = { action: JsonExportAction; filename?: string };
 
@@ -61,7 +63,7 @@ export type JsonExportOptions = {
 
 export function createJsonExport(
   options: JsonExportOptions = {},
-): OutputPlugin<JsonExportReceipt> {
+): OutputPlugin<JsonExportReceipt> & { readonly id: 'json-export' } {
   const { id } = jsonExportMeta;
   const clipboard = options.clipboard ?? createBrowserClipboard();
   const saveFile = options.saveFile ?? saveWithAnchor;

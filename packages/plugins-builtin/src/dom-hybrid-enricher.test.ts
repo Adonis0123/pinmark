@@ -93,22 +93,22 @@ describe('dom-hybrid-enricher', () => {
     expect(sourceOf(dom)).toBeUndefined();
   });
 
-  it('keeps dev source data when sourceLocation is on, while stripping prod prop hints unless opted in', async () => {
-    const domHit = port();
-    const dom = await enrich(createDomHybridEnricher({ domHit, config: { sourceLocation: true } }));
-    expect(domHit.resolveAt).toHaveBeenCalledWith(
+  it('keeps dev source data when sourceLocation is on, and forwards allowProdReact/prodComponentHints when enabled', async () => {
+    const devHit = port();
+    const devDom = await enrich(
+      createDomHybridEnricher({ domHit: devHit, config: { sourceLocation: true } }),
+    );
+    expect(devHit.resolveAt).toHaveBeenCalledWith(
       { kind: 'pin', pointPct: { x: 83, y: 84.9 } },
       { snapshot: 'snapshot', includeSource: true, signal: expect.any(AbortSignal) },
     );
-    expect(sourceOf(dom)).toEqual({ framework: 'react', componentStack: ['Buy'] });
-  });
+    expect(sourceOf(devDom)).toEqual({ framework: 'react', componentStack: ['Buy'] });
 
-  it('forwards allowProdReact and keeps prodComponentHints when enabled', async () => {
-    const domHit = port();
-    const dom = await enrich(
-      createDomHybridEnricher({ domHit, config: { prodComponentHints: true } }),
+    const prodHit = port();
+    const prodDom = await enrich(
+      createDomHybridEnricher({ domHit: prodHit, config: { prodComponentHints: true } }),
     );
-    expect(domHit.resolveAt).toHaveBeenCalledWith(
+    expect(prodHit.resolveAt).toHaveBeenCalledWith(
       { kind: 'pin', pointPct: { x: 83, y: 84.9 } },
       {
         snapshot: 'snapshot',
@@ -117,7 +117,7 @@ describe('dom-hybrid-enricher', () => {
         signal: expect.any(AbortSignal),
       },
     );
-    expect(sourceOf(dom)).toEqual({
+    expect(sourceOf(prodDom)).toEqual({
       framework: 'react',
       componentStack: ['Buy'],
       propKeys: ['variant'],

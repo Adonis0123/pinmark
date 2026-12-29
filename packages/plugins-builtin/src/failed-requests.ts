@@ -3,13 +3,12 @@ import { createFailedRequestCollector } from '@ua/browser';
 import type { EnricherPlugin } from '@ua/core';
 import type { PluginConfig } from './config-schema.js';
 import { parseConfig } from './config-schema.js';
-import type { PluginMeta } from './meta.js';
-import { named, pluginBase } from './meta.js';
+import { definePluginMeta, named, pluginBase } from './meta.js';
 import type { FailedRequestEntry } from './ports.js';
 
 export type { FailedRequestEntry } from './ports.js';
 
-export const failedRequestsMeta = {
+export const failedRequestsMeta = definePluginMeta({
   id: 'failed-requests',
   kind: 'enricher',
   ...named(
@@ -44,7 +43,7 @@ export const failedRequestsMeta = {
       },
     },
   },
-} satisfies PluginMeta;
+});
 
 export type FailedRequestsOptions = {
   collector?: DiagnosticCollector<FailedRequestEntry>;
@@ -55,7 +54,7 @@ export type FailedRequestsOptions = {
 
 export function createFailedRequestsEnricher(
   options: FailedRequestsOptions = {},
-): EnricherPlugin {
+): EnricherPlugin & { readonly id: 'failed-requests' } {
   const { config } = parseConfig(failedRequestsMeta.configSchema, options.config);
   const windowMs = Number(config.windowMs);
   const maxEntries = Number(config.maxEntries);

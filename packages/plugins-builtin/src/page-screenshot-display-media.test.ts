@@ -6,7 +6,6 @@ import {
   createDisplayMediaCapture,
   createDomHybridEnricher,
   isPageTarget,
-  pageScreenshotDisplayMediaMeta,
 } from './index.js';
 
 class FakeOffscreenCanvas {
@@ -129,14 +128,12 @@ afterEach(() => {
 });
 
 describe('isPageTarget', () => {
-  it('accepts Document and valid page target descriptors', () => {
+  it('accepts Document and valid page descriptors, and rejects non-page values or invalid fields', () => {
     expect(isPageTarget(document)).toBe(true);
     expect(isPageTarget({ kind: 'page' })).toBe(true);
     expect(isPageTarget({ kind: 'page', engine: 'display-media' })).toBe(true);
     expect(isPageTarget({ kind: 'page', engine: 'snapdom', document, live: true })).toBe(true);
-  });
 
-  it('rejects non-page values and invalid fields', () => {
     expect(isPageTarget(null)).toBe(false);
     expect(isPageTarget(undefined)).toBe(false);
     expect(isPageTarget(document.createElement('img'))).toBe(false);
@@ -148,16 +145,7 @@ describe('isPageTarget', () => {
 });
 
 describe('page-screenshot-display-media', () => {
-  it('matches catalog metadata and filters page targets by engine', () => {
-    expect(pageScreenshotDisplayMediaMeta).toMatchObject({
-      id: 'page-screenshot-display-media',
-      kind: 'capture',
-      supports: ['sdk'],
-      capabilities: ['read:clean-image', 'read:dom'],
-      defaultEnabled: true,
-      status: 'ready',
-    });
-
+  it('filters page targets by engine', () => {
     const plugin = createDisplayMediaCapture();
     expect(plugin.canCapture(document)).toBe(true);
     expect(plugin.canCapture({ kind: 'page' })).toBe(true);

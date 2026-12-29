@@ -1,3 +1,4 @@
+import { assertNever } from './errors.js';
 import { arrowDelta } from './geometry.js';
 import type { AnnotationItem, AnnotationShape } from './types.js';
 import { assertShape, PCT_EPSILON } from './validate.js';
@@ -24,19 +25,24 @@ function formatSignedPct(value: number): string {
 
 export function formatShape(shape: AnnotationShape): string {
   assertShape(shape);
-  if (shape.kind === 'pin') {
-    return `(x: ${formatPct(shape.pointPct.x)}, y: ${formatPct(shape.pointPct.y)})`;
+  switch (shape.kind) {
+    case 'pin':
+      return `(x: ${formatPct(shape.pointPct.x)}, y: ${formatPct(shape.pointPct.y)})`;
+    case 'arrow': {
+      const { fromPct, toPct, bend } = shape;
+      const { dx, dy, direction } = arrowDelta(shape);
+      const bendMag = bend !== undefined ? formatPct(Math.abs(bend)) : '0%';
+      const bendPart =
+        bend !== undefined && bendMag !== '0%' ? `, bend: ${bend < 0 ? '-' : ''}${bendMag}` : '';
+      return `(from x: ${formatPct(fromPct.x)}, y: ${formatPct(fromPct.y)} -> to x: ${formatPct(toPct.x)}, y: ${formatPct(toPct.y)}, Δx: ${formatSignedPct(dx)}, Δy: ${formatSignedPct(dy)}, dir: ${direction}${bendPart})`;
+    }
+    case 'box': {
+      const { x, y, w, h } = shape.bboxPct;
+      return `(x: ${formatPct(x)}, y: ${formatPct(y)}, w: ${formatPct(w)}, h: ${formatPct(h)})`;
+    }
+    default:
+      return assertNever(shape);
   }
-  if (shape.kind === 'arrow') {
-    const { fromPct, toPct, bend } = shape;
-    const { dx, dy, direction } = arrowDelta(shape);
-    const bendMag = bend !== undefined ? formatPct(Math.abs(bend)) : '0%';
-    const bendPart =
-      bend !== undefined && bendMag !== '0%' ? `, bend: ${bend < 0 ? '-' : ''}${bendMag}` : '';
-    return `(from x: ${formatPct(fromPct.x)}, y: ${formatPct(fromPct.y)} -> to x: ${formatPct(toPct.x)}, y: ${formatPct(toPct.y)}, Δx: ${formatSignedPct(dx)}, Δy: ${formatSignedPct(dy)}, dir: ${direction}${bendPart})`;
-  }
-  const { x, y, w, h } = shape.bboxPct;
-  return `(x: ${formatPct(x)}, y: ${formatPct(y)}, w: ${formatPct(w)}, h: ${formatPct(h)})`;
 }
 
 /**

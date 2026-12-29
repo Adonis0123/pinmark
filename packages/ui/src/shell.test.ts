@@ -44,22 +44,17 @@ afterEach(() => {
 });
 
 describe('theme', () => {
-  it('resolves and applies light and dark themes explicitly', () => {
-    const host = document.createElement('div');
-    expect(resolveTheme('light')).toBe('light');
-    expect(resolveTheme('dark')).toBe('dark');
-
-    expect(applyTheme(host, 'dark')).toBe('dark');
-    expect(host.dataset.theme).toBe('dark');
-
-    expect(applyTheme(host, 'light')).toBe('light');
-    expect(host.dataset.theme).toBe('light');
-  });
-
-  it('tracks prefers-color-scheme in auto mode and stops watching on abort or override', () => {
+  it('resolves and applies light, dark, and auto system themes with cleanup', () => {
     const media = stubMatchMedia(true);
     const host = document.createElement('div');
     const life = new AbortController();
+
+    expect(resolveTheme('light')).toBe('light');
+    expect(resolveTheme('dark')).toBe('dark');
+    expect(applyTheme(host, 'dark')).toBe('dark');
+    expect(host.dataset.theme).toBe('dark');
+    expect(applyTheme(host, 'light')).toBe('light');
+    expect(host.dataset.theme).toBe('light');
 
     expect(applyTheme(host, 'auto', life.signal)).toBe('dark');
     expect(host.dataset.theme).toBe('dark');

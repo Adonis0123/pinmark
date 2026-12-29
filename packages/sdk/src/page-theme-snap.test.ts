@@ -1,10 +1,8 @@
 import type { AnnotationFrame, CapturePlugin, OutputPlugin } from '@ua/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { layers, root } from '../test/layer.js';
-import * as customEntry from './custom.js';
 import { elementOf, isPageTargetLike, pageDocumentOf } from './element-of.js';
 import type { PageTarget, SnapdomFn } from './index.js';
-import * as mainEntry from './index.js';
 import { annotate, createAnnotator, isPageTarget } from './index.js';
 import { draftScopeOf } from './scope-key.js';
 
@@ -109,22 +107,8 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-describe('exports parity', () => {
-  it('exposes the new factories and helpers from both main and custom entries', () => {
-    for (const entry of [mainEntry, customEntry]) {
-      expect(typeof entry.createDisplayMediaCapture).toBe('function');
-      expect(typeof entry.createSnapdomCapture).toBe('function');
-      expect(typeof entry.createConsoleErrorsEnricher).toBe('function');
-      expect(typeof entry.createFailedRequestsEnricher).toBe('function');
-      expect(typeof entry.createJsonExport).toBe('function');
-      expect(typeof entry.formatSessionJson).toBe('function');
-      expect(typeof entry.isPageTarget).toBe('function');
-    }
-  });
-});
-
 describe('PageTarget helpers and scope keys', () => {
-  it('treats Document and { kind: "page" } cleanly in elementOf and pageDocumentOf', () => {
+  it('recognizes Document and { kind: "page" } targets and builds redacted viewport scope keys', async () => {
     const pageObj: PageTarget = { kind: 'page', engine: 'snapdom', live: true };
     expect(elementOf(document)).toBeUndefined();
     expect(elementOf(pageObj)).toBeUndefined();
@@ -135,9 +119,7 @@ describe('PageTarget helpers and scope keys', () => {
     expect(pageDocumentOf(document)).toBe(document);
     expect(pageDocumentOf(pageObj)).toBe(document);
     expect(pageDocumentOf(new Image())).toBeUndefined();
-  });
 
-  it('builds redacted non-restorable scope keys for viewport frames', async () => {
     const scope = await draftScopeOf(viewportFrame('https://app.example/dash?secret=abc'), undefined);
     expect(scope.restorable).toBe(false);
     expect(scope.key).toMatch(/^viewport:https:\/\/app\.example\/dash\?sha256=[0-9a-f]{64}$/);

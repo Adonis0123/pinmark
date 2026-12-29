@@ -2,7 +2,7 @@
 import type { AnnotationShape } from '@ua/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeClipboard, hostWith, mediaSession, never } from '../test/helpers.js';
-import { createBrowserSetup, createDomHitPort, createPlugins } from './index.js';
+import { collectEnvContext, createBrowserSetup, createDomHitPort, createPlugins } from './index.js';
 
 const pin = (x: number, y: number): AnnotationShape => ({ kind: 'pin', pointPct: { x, y } });
 
@@ -130,23 +130,21 @@ describe('createDomHitPort', () => {
 });
 
 describe('createBrowserSetup', () => {
-  it('connects every default plugin and opens no database for them', async () => {
+  it('connects default plugins without opening indexedDB, and switches history/env by settings', () => {
     const open = vi.fn();
     vi.stubGlobal('indexedDB', { open });
-    const { plugins, skipped, environment } = createBrowserSetup();
-    expect(plugins.map(({ id }) => id)).toEqual(createPlugins('sdk').plugins.map(({ id }) => id));
-    expect(skipped).toEqual([]);
-    expect(environment()).toMatchObject({ viewport: { w: window.innerWidth } });
+    const defaults = createBrowserSetup();
+    expect(defaults.plugins.map(({ id }) => id)).toEqual(createPlugins('sdk').plugins.map(({ id }) => id));
+    expect(defaults.skipped).toEqual([]);
+    expect(defaults.environment()).toMatchObject({ viewport: { w: window.innerWidth } });
     expect(open).not.toHaveBeenCalled();
-    vi.unstubAllGlobals();
-  });
 
-  it('switches history on and the environment off by settings', () => {
-    const { plugins, environment } = createBrowserSetup({
+    const custom = createBrowserSetup({
       settings: { 'indexeddb-history': { enabled: true }, 'env-context': { enabled: false } },
     });
-    expect(plugins.find(({ kind }) => kind === 'storage')?.id).toBe('indexeddb-history');
-    expect(environment()).toBeUndefined();
+    expect(custom.plugins.find(({ kind }) => kind === 'storage')?.id).toBe('indexeddb-history');
+    expect(custom.environment()).toBeUndefined();
+    vi.unstubAllGlobals();
   });
 
   it('downloads a linked image once for all of its uses', async () => {
@@ -159,5 +157,14 @@ describe('createBrowserSetup', () => {
     await host.prepareOutput('image-edit-prompt', session);
     await expect(host.prepareOutput('screenshot-export', session)).rejects.toThrow();
     expect(fetchImage).toHaveBeenCalledTimes(1);
+  });
+
+  it('collectEnvContext reads the real window without patching window, navigator, or console', () => {
+    const shape = (target: object) => Object.getOwnPropertyDescriptors(target);
+    const targets = [window, navigator, Object.getPrototypeOf(navigator) as object, console];
+    const before = targets.map(shape);
+    const env = collectEnvContext();
+    expect(env?.viewport).toEqual({ w: window.innerWidth, h: window.innerHeight });
+    targets.forEach((target, i) => expect(shape(target)).toEqual(before[i]));
   });
 });

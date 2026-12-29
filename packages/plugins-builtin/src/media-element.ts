@@ -2,13 +2,12 @@ import type { CapturePlugin, ImageAsset, SurfaceMeta } from '@ua/core';
 import { defaultIdGen } from '@ua/core';
 import { fetchImageWithCors, grabFrameWithCanvas } from './browser-io.js';
 import { EMPTY_SCHEMA } from './config-schema.js';
-import type { PluginMeta } from './meta.js';
-import { pluginBase } from './meta.js';
+import { definePluginMeta, pluginBase } from './meta.js';
 import { asBitmap, createPixelResolver } from './pixels.js';
 import type { BuiltinPorts, MediaElement } from './ports.js';
 import { ImageRequestError } from './ports.js';
 
-export const mediaElementMeta: PluginMeta = {
+export const mediaElementMeta = definePluginMeta({
   id: 'media-element',
   kind: 'capture',
   label: '图片、画布和视频帧',
@@ -18,7 +17,7 @@ export const mediaElementMeta: PluginMeta = {
   defaultEnabled: true,
   status: 'ready',
   configSchema: EMPTY_SCHEMA,
-};
+});
 
 /** `blob`: the original file, when the host app already has it. */
 export type MediaTarget = MediaElement | { element: MediaElement; blob?: Blob };
@@ -103,7 +102,9 @@ export type MediaElementOptions = Pick<BuiltinPorts, 'pixels' | 'grabFrame'>;
  * Other-origin images without `crossorigin` come back as a link and no request is made. Their
  * bytes are fetched when an output needs them, see `withLazyPixels`.
  */
-export function createMediaElementPlugin(options: MediaElementOptions = {}): CapturePlugin {
+export function createMediaElementPlugin(
+  options: MediaElementOptions = {},
+): CapturePlugin & { readonly id: 'media-element' } {
   const resolver = options.pixels ?? createPixelResolver(fetchImageWithCors);
   const grabFrame = options.grabFrame ?? grabFrameWithCanvas;
 

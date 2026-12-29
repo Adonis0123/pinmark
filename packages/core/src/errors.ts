@@ -136,3 +136,8 @@ const ERROR_CODES: ReadonlySet<string> = new Set<PinmarkErrorCode>([
   'REDACTION',
   'OUTPUT',
 ]);
+
+/** Exhaustiveness guard for discriminated unions; fails at compile time if a variant is unhandled. */
+export function assertNever(value: never): never {
+  throw new Error(`Unexpected value: ${String(value)}`);
+}

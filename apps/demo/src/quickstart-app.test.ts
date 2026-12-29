@@ -80,7 +80,7 @@ afterEach(async () => {
 });
 
 describe('page-capture-state helpers', () => {
-  it('detects getDisplayMedia availability safely', () => {
+  it('detects getDisplayMedia availability and classifies direct and wrapped capture errors', () => {
     expect(supportsDisplayMedia(undefined)).toBe(false);
     expect(supportsDisplayMedia({ mediaDevices: {} as MediaDevices })).toBe(false);
     expect(
@@ -88,9 +88,7 @@ describe('page-capture-state helpers', () => {
         mediaDevices: { getDisplayMedia: vi.fn() } as unknown as MediaDevices,
       }),
     ).toBe(true);
-  });
 
-  it('classifies direct and wrapped page capture errors', () => {
     const unsupported = Object.assign(new Error('nope'), { code: 'CAPTURE_UNSUPPORTED' });
     const wrappedWrongTab = new Error('capture failed', {
       cause: Object.assign(new Error('wrong'), { code: 'CAPTURE_WRONG_TAB' }),

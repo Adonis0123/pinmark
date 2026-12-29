@@ -25,7 +25,7 @@ describe('findMagneticTarget', () => {
     });
   });
 
-  it('ignores the annotator host and elements inside its open shadow root', () => {
+  it('ignores the annotator host shadow root and returns null on empty background or invalid points', () => {
     render(`
       <button data-testid="cta" data-rect="50,50,100,40">Submit</button>
       <pinmark-annotator data-rect="0,0,1000,500"></pinmark-annotator>
@@ -36,9 +36,7 @@ describe('findMagneticTarget', () => {
     const target = findMagneticTarget({ x: 80, y: 70 }, { ignoreHost: host });
     expect(target?.element).toBe($('button'));
     expect(target?.label).toBe('button[cta]');
-  });
 
-  it('returns null on empty background or invalid points', () => {
     render('<button data-rect="10,10,50,30">Hi</button>');
     expect(findMagneticTarget({ x: 500, y: 400 })).toBeNull();
     expect(findMagneticTarget({ x: Number.NaN, y: 10 })).toBeNull();
@@ -71,13 +69,20 @@ describe('findMagneticTarget', () => {
 });
 
 describe('seenBoxOf', () => {
-  it('tightens unboxed text wrappers to visible text-range bounds', () => {
+  it('tightens unboxed text wrappers to visible text-range bounds and clamps clipped containers', () => {
     render('<h1 data-rect="0,0,900,40">Short heading</h1>');
-    vi.spyOn(Range.prototype, 'getClientRects').mockImplementation(() => {
+    const spy = vi.spyOn(Range.prototype, 'getClientRects').mockImplementation(() => {
       const rects = [new DOMRect(12, 8, 140, 24)];
       return Object.assign(rects, { item: (i: number) => rects[i] ?? null }) as unknown as DOMRectList;
     });
     expect(seenBoxOf($('h1'))).toEqual({ x: 12, y: 8, w: 140, h: 24 });
+
+    render('<p style="overflow-x:hidden" data-rect="10,10,100,30">Overflowing text</p>');
+    spy.mockImplementation(() => {
+      const rects = [new DOMRect(10, 12, 260, 20)];
+      return Object.assign(rects, { item: (i: number) => rects[i] ?? null }) as unknown as DOMRectList;
+    });
+    expect(seenBoxOf($('p'))).toEqual({ x: 10, y: 12, w: 100, h: 20 });
   });
 
   it('keeps the full CSS box for buttons and elements with a visible fill or border', () => {
@@ -93,14 +98,5 @@ describe('seenBoxOf', () => {
     expect(seenBoxOf($('button'))).toEqual({ x: 10, y: 10, w: 200, h: 50 });
     expect(seenBoxOf($('#filled'))).toEqual({ x: 10, y: 80, w: 300, h: 100 });
     expect(seenBoxOf($('#bordered'))).toEqual({ x: 10, y: 200, w: 300, h: 100 });
-  });
-
-  it('clamps tight text bounds to clipped containers', () => {
-    render('<p style="overflow-x:hidden" data-rect="10,10,100,30">Overflowing text</p>');
-    vi.spyOn(Range.prototype, 'getClientRects').mockImplementation(() => {
-      const rects = [new DOMRect(10, 12, 260, 20)];
-      return Object.assign(rects, { item: (i: number) => rects[i] ?? null }) as unknown as DOMRectList;
-    });
-    expect(seenBoxOf($('p'))).toEqual({ x: 10, y: 12, w: 100, h: 20 });
   });
 });

@@ -1,10 +1,9 @@
 import type { AnnotationSession, StoragePlugin } from '@ua/core';
 import { EMPTY_SCHEMA } from './config-schema.js';
-import type { PluginMeta } from './meta.js';
-import { pluginBase } from './meta.js';
+import { definePluginMeta, pluginBase } from './meta.js';
 import type { SessionStorePort } from './ports.js';
 
-export const memoryOnlyMeta: PluginMeta = {
+export const memoryOnlyMeta = definePluginMeta({
   id: 'memory-only',
   kind: 'storage',
   label: '只存在内存里',
@@ -15,9 +14,9 @@ export const memoryOnlyMeta: PluginMeta = {
   status: 'ready',
   required: true,
   configSchema: EMPTY_SCHEMA,
-};
+});
 
-export const indexedDbHistoryMeta: PluginMeta = {
+export const indexedDbHistoryMeta = definePluginMeta({
   id: 'indexeddb-history',
   kind: 'storage',
   label: '本机历史记录',
@@ -27,7 +26,7 @@ export const indexedDbHistoryMeta: PluginMeta = {
   defaultEnabled: false,
   status: 'ready',
   configSchema: EMPTY_SCHEMA,
-};
+});
 
 /** Sessions hold full screenshots, so memory needs a limit too. */
 export const MEMORY_HISTORY_LIMIT = 20;
@@ -35,7 +34,9 @@ export const MEMORY_HISTORY_LIMIT = 20;
 /**
  * Belongs to one plugin host: disposing that host empties it. Give every host a store of its own.
  */
-export function createMemoryStorage(options: { now?: () => number } = {}): StoragePlugin {
+export function createMemoryStorage(
+  options: { now?: () => number } = {},
+): StoragePlugin & { readonly id: 'memory-only' } {
   const now = options.now ?? Date.now;
   const drafts = new Map<string, AnnotationSession>();
   /** Newest first. */
@@ -84,7 +85,9 @@ export function createMemoryStorage(options: { now?: () => number } = {}): Stora
 }
 
 /** Limits and expiry are the store's job; it receives every call as is. */
-export function createIndexedDbHistory(store: SessionStorePort): StoragePlugin {
+export function createIndexedDbHistory(
+  store: SessionStorePort,
+): StoragePlugin & { readonly id: 'indexeddb-history' } {
   return {
     ...pluginBase(indexedDbHistoryMeta),
     kind: 'storage',

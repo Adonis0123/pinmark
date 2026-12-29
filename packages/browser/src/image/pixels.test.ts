@@ -27,78 +27,74 @@ function run(masks: Array<{ x: number; y: number; w: number; h: number }>) {
 }
 
 describe('blackoutPixels', () => {
-  it('blacks out exactly the masked pixels', () => {
+  it('blacks out masked pixels and rounds fractional masks outward', () => {
     expect(run([{ x: 20, y: 30, w: 20, h: 10 }])).toEqual(['2,3', '3,3']);
-  });
-
-  it('rounds outward so no partly covered pixel survives', () => {
     expect(run([{ x: 25, y: 35, w: 10, h: 1 }])).toEqual(['2,3', '3,3']);
   });
 
-  it('handles masks on the edges and overlapping masks', () => {
+  it('handles edge, overlapping, and full masks', () => {
     const cells = run([
       { x: 90, y: 90, w: 10, h: 10 },
       { x: 80, y: 90, w: 20, h: 10 },
       { x: 0, y: 0, w: 10, h: 10 },
     ]);
     expect(cells).toEqual(['0,0', '8,9', '9,9']);
-  });
-
-  it('covers everything with a full mask', () => {
     expect(run([{ x: 0, y: 0, w: 100, h: 100 }])).toHaveLength(100);
   });
 
-  it.each([
-    ['no masks', []],
-    ['zero width on a pixel edge', [{ x: 20, y: 20, w: 0, h: 50 }]],
-    ['zero width inside a pixel', [{ x: 25, y: 20, w: 0, h: 50 }]],
-    ['zero height inside a pixel', [{ x: 20, y: 25, w: 50, h: 0 }]],
-  ])('changes nothing with %s', (_name, masks) => {
-    expect(run(masks)).toEqual([]);
+  it('changes nothing with empty or zero-area masks', () => {
+    const noOps: Array<[string, Array<{ x: number; y: number; w: number; h: number }>]> = [
+      ['no masks', []],
+      ['zero width on a pixel edge', [{ x: 20, y: 20, w: 0, h: 50 }]],
+      ['zero width inside a pixel', [{ x: 25, y: 20, w: 0, h: 50 }]],
+      ['zero height inside a pixel', [{ x: 20, y: 25, w: 50, h: 0 }]],
+    ];
+    for (const [label, masks] of noOps) {
+      expect(run(masks), label).toEqual([]);
+    }
   });
 
-  it.each([
-    { x: 60, y: 0, w: 50, h: 10 },
-    { x: 101, y: 0, w: 0, h: 10 },
-    { x: -1, y: 0, w: 5, h: 5 },
-    { x: Number.NaN, y: 0, w: 5, h: 5 },
-  ])('rejects %o before touching any pixel', (bad) => {
-    const before = noise();
-    const pixels = before.slice();
-    const masks = [{ x: 0, y: 0, w: 50, h: 50 }, bad];
-    expect(() => blackoutPixels(pixels, size, masks)).toThrow(ValidationError);
-    expect(pixels).toEqual(before);
-  });
-
-  it('rejects a buffer of the wrong size', () => {
+  it('rejects invalid masks before touching any pixel and rejects wrong-size buffers', () => {
+    const badMasks = [
+      { x: 60, y: 0, w: 50, h: 10 },
+      { x: 101, y: 0, w: 0, h: 10 },
+      { x: -1, y: 0, w: 5, h: 5 },
+      { x: Number.NaN, y: 0, w: 5, h: 5 },
+    ];
+    for (const bad of badMasks) {
+      const before = noise();
+      const pixels = before.slice();
+      const masks = [{ x: 0, y: 0, w: 50, h: 50 }, bad];
+      expect(() => blackoutPixels(pixels, size, masks), JSON.stringify(bad)).toThrow(ValidationError);
+      expect(pixels, JSON.stringify(bad)).toEqual(before);
+    }
     expect(() => blackoutPixels(new Uint8ClampedArray(4), size, [])).toThrow(/does not match/);
   });
 });
 
 describe('cropPixelRect', () => {
-  it('rounds half pixels outward: start down, end up', () => {
+  it('rounds half pixels outward and preserves whole pixels despite float noise', () => {
     expect(cropPixelRect({ x: 25, y: 25, w: 20, h: 20 }, size)).toEqual({ x: 2, y: 2, w: 3, h: 3 });
-  });
-
-  it('keeps whole pixels despite float noise', () => {
     const rect = cropPixelRect({ x: 33.3, y: 0, w: 33.3, h: 100 }, { width: 1000, height: 10 });
     expect(rect).toEqual({ x: 333, y: 0, w: 333, h: 10 });
   });
 
-  it('grows by the padding and stops at the edges', () => {
+  it('grows by padding up to bitmap edges and rejects empty regions without padding', () => {
     const region = { x: 10, y: 50, w: 20, h: 20 };
     expect(cropPixelRect(region, size, 2)).toEqual({ x: 0, y: 3, w: 5, h: 6 });
     expect(cropPixelRect(region, size, 1000)).toEqual({ x: 0, y: 0, w: 10, h: 10 });
     expect(cropPixelRect(region, size, 0.2)).toEqual({ x: 0, y: 4, w: 4, h: 4 });
-  });
 
-  it('rejects an empty region unless padding gives it a size', () => {
     const line = { x: 50, y: 50, w: 0, h: 0 };
     expect(() => cropPixelRect(line, size)).toThrow(/empty/);
     expect(cropPixelRect(line, size, 1)).toEqual({ x: 4, y: 4, w: 2, h: 2 });
   });
 
-  it.each([-1, Number.NaN, Infinity])('rejects padding %s', (padding) => {
-    expect(() => cropPixelRect({ x: 0, y: 0, w: 10, h: 10 }, size, padding)).toThrow(/padding/);
+  it('rejects invalid padding values', () => {
+    for (const padding of [-1, Number.NaN, Infinity]) {
+      expect(() => cropPixelRect({ x: 0, y: 0, w: 10, h: 10 }, size, padding), String(padding)).toThrow(
+        /padding/,
+      );
+    }
   });
 });

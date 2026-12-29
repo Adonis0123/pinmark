@@ -4,6 +4,7 @@
 # npm matches this file name exactly (case-sensitive) against the trusted publisher of the package,
 # so do not rename it. No npm token is stored anywhere: npm exchanges the OIDC token of the `publish`
 # job for a short-lived credential.
+# Failed jobs can be rerun in Actions; never move a pushed tag — fix and cut the next patch version.
 name: Release
 
 on:

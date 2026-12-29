@@ -39,6 +39,14 @@ export type CatalogEntry = PluginMeta & {
   create(context: Context): AnnotatorPlugin | undefined;
 };
 
+const entry = <
+  const M extends PluginMeta,
+  P extends AnnotatorPlugin & { readonly id: M['id']; readonly kind: M['kind'] },
+>(
+  meta: M,
+  create: (context: Context) => P | undefined,
+): M & { readonly create: (context: Context) => P | undefined } => ({ ...meta, create });
+
 /**
  * Registration order.
  * - Core uses the first storage plugin unless told otherwise, so `indexeddb-history` precedes
@@ -47,98 +55,108 @@ export type CatalogEntry = PluginMeta & {
  *   the default uses `display-media`; when `snapdom` is explicitly enabled, it takes precedence
  *   unless the target requests `engine: 'display-media'`.
  */
-export const PLUGIN_CATALOG: readonly CatalogEntry[] = [
-  { ...mediaElementMeta, create: ({ ports, pixels }) => createMediaElementPlugin({ ...ports, pixels }) },
-  {
-    ...domHybridMeta,
-    create: ({ ports, config }) =>
-      createDomHybridEnricher({ config, ...(ports.domHit && { domHit: ports.domHit }) }),
-  },
-  {
-    ...envContextMeta,
-    create: ({ ports }) =>
-      createEnvContextEnricher(ports.collectEnv ? { collect: ports.collectEnv } : {}),
-  },
-  {
-    ...indexedDbHistoryMeta,
-    create: ({ ports }) => ports.sessionStore && createIndexedDbHistory(ports.sessionStore),
-  },
-  { ...memoryOnlyMeta, create: ({ ports }) => createMemoryStorage(ports) },
-  {
-    ...imageEditPromptMeta,
-    create: ({ ports: { clipboard, saveFile }, pixels }) =>
-      createImageEditPrompt({ clipboard, saveFile, pixels }),
-  },
-  {
-    ...aiClipboardSomMeta,
-    create: ({ ports, config }) =>
-      createAiClipboardSom({
-        ...ports,
-        config,
-        chooseAction: () => ports.chooseAction?.(aiClipboardSomMeta.id),
-      }),
-  },
-  {
-    ...screenshotExportMeta,
-    create: ({ ports, config }) =>
-      createScreenshotExport({
-        ...ports,
-        config,
-        chooseAction: () => ports.chooseAction?.(screenshotExportMeta.id),
-      }),
-  },
-  {
-    ...jsonExportMeta,
-    create: ({ ports, config }) =>
-      createJsonExport({
-        ...ports,
-        config,
-        chooseAction: () => ports.chooseAction?.(jsonExportMeta.id),
-      }),
-  },
-  {
-    ...webhookMultipartMeta,
-    create: ({ ports, config, pixels }) =>
-      createWebhookMultipart({ config, pixels, httpFetch: ports.httpFetch }),
-  },
-  {
-    ...consoleErrorsMeta,
-    create: ({ ports, config }) =>
-      createConsoleErrorsEnricher({
-        config,
-        ...(ports.consoleCollector && { collector: ports.consoleCollector }),
-        ...(ports.now && { now: ports.now }),
-      }),
-  },
-  {
-    ...failedRequestsMeta,
-    create: ({ ports, config }) =>
-      createFailedRequestsEnricher({
-        config,
-        ...(ports.requestCollector && { collector: ports.requestCollector }),
-        ...(ports.now && { now: ports.now }),
-      }),
-  },
-  {
-    ...pageScreenshotSnapdomMeta,
-    create: ({ ports, allowProdReact }) =>
-      ports.snapdom &&
-      createSnapdomCapture({
-        snapdom: ports.snapdom,
-        ...(ports.hideOverlay && { hideOverlay: ports.hideOverlay }),
-        ...(allowProdReact && { allowProdReact: true }),
-      }),
-  },
-  {
-    ...pageScreenshotDisplayMediaMeta,
-    create: ({ ports, allowProdReact }) =>
-      createDisplayMediaCapture({
-        ...(ports.hideOverlay && { hideOverlay: ports.hideOverlay }),
-        ...(ports.getDisplayMedia && { getDisplayMedia: ports.getDisplayMedia }),
-        ...(allowProdReact && { allowProdReact: true }),
-      }),
-  },
-];
+const CATALOG = [
+  entry(mediaElementMeta, ({ ports, pixels }) => createMediaElementPlugin({ ...ports, pixels })),
+  entry(domHybridMeta, ({ ports, config }) =>
+    createDomHybridEnricher({ config, ...(ports.domHit && { domHit: ports.domHit }) }),
+  ),
+  entry(envContextMeta, ({ ports }) =>
+    createEnvContextEnricher(ports.collectEnv ? { collect: ports.collectEnv } : {}),
+  ),
+  entry(indexedDbHistoryMeta, ({ ports }) =>
+    ports.sessionStore && createIndexedDbHistory(ports.sessionStore),
+  ),
+  entry(memoryOnlyMeta, ({ ports }) => createMemoryStorage(ports)),
+  entry(imageEditPromptMeta, ({ ports: { clipboard, saveFile }, pixels }) =>
+    createImageEditPrompt({ clipboard, saveFile, pixels }),
+  ),
+  entry(aiClipboardSomMeta, ({ ports, config }) =>
+    createAiClipboardSom({
+      ...ports,
+      config,
+      chooseAction: () => ports.chooseAction?.(aiClipboardSomMeta.id),
+    }),
+  ),
+  entry(screenshotExportMeta, ({ ports, config }) =>
+    createScreenshotExport({
+      ...ports,
+      config,
+      chooseAction: () => ports.chooseAction?.(screenshotExportMeta.id),
+    }),
+  ),
+  entry(jsonExportMeta, ({ ports, config }) =>
+    createJsonExport({
+      ...ports,
+      config,
+      chooseAction: () => ports.chooseAction?.(jsonExportMeta.id),
+    }),
+  ),
+  entry(webhookMultipartMeta, ({ ports, config, pixels }) =>
+    createWebhookMultipart({ config, pixels, httpFetch: ports.httpFetch }),
+  ),
+  entry(consoleErrorsMeta, ({ ports, config }) =>
+    createConsoleErrorsEnricher({
+      config,
+      ...(ports.consoleCollector && { collector: ports.consoleCollector }),
+      ...(ports.now && { now: ports.now }),
+    }),
+  ),
+  entry(failedRequestsMeta, ({ ports, config }) =>
+    createFailedRequestsEnricher({
+      config,
+      ...(ports.requestCollector && { collector: ports.requestCollector }),
+      ...(ports.now && { now: ports.now }),
+    }),
+  ),
+  entry(pageScreenshotSnapdomMeta, ({ ports, allowProdReact }) =>
+    ports.snapdom &&
+    createSnapdomCapture({
+      snapdom: ports.snapdom,
+      ...(ports.hideOverlay && { hideOverlay: ports.hideOverlay }),
+      ...(allowProdReact && { allowProdReact: true }),
+    }),
+  ),
+  entry(pageScreenshotDisplayMediaMeta, ({ ports, allowProdReact }) =>
+    createDisplayMediaCapture({
+      ...(ports.hideOverlay && { hideOverlay: ports.hideOverlay }),
+      ...(ports.getDisplayMedia && { getDisplayMedia: ports.getDisplayMedia }),
+      ...(allowProdReact && { allowProdReact: true }),
+    }),
+  ),
+] as const;
+
+type AssertUniqueIds<
+  T extends readonly { readonly id: string }[],
+  Seen extends string = never,
+> = T extends readonly [
+  infer H extends { readonly id: string },
+  ...infer R extends readonly { readonly id: string }[],
+]
+  ? H['id'] extends Seen
+    ? never
+    : AssertUniqueIds<R, Seen | H['id']>
+  : true;
+
+const _assertUniqueCatalogIds: AssertUniqueIds<typeof CATALOG> = true;
+void _assertUniqueCatalogIds;
+
+export const PLUGIN_CATALOG: readonly CatalogEntry[] = CATALOG;
+
+type ConfigurableSdkIdOf<T extends readonly PluginMeta[]> = {
+  [K in keyof T]: T[K] extends {
+    readonly status: 'ready';
+    readonly supports: readonly (infer S)[];
+  }
+    ? 'sdk' extends S
+      ? T[K] extends { readonly required: true }
+        ? never
+        : T[K]['id']
+      : never
+    : never;
+}[number];
+
+/** Ready, non-required catalog plugin IDs that support the `sdk` host. */
+export type ConfigurableSdkPluginId = ConfigurableSdkIdOf<typeof CATALOG>;
 
 export type PluginSetting = { enabled?: boolean; config?: Record<string, unknown> };
 export type PluginSettings = Readonly<Record<string, PluginSetting>>;

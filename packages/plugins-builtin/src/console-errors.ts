@@ -3,13 +3,12 @@ import { createConsoleErrorCollector } from '@ua/browser';
 import type { EnricherPlugin } from '@ua/core';
 import type { PluginConfig } from './config-schema.js';
 import { parseConfig } from './config-schema.js';
-import type { PluginMeta } from './meta.js';
-import { named, pluginBase } from './meta.js';
+import { definePluginMeta, named, pluginBase } from './meta.js';
 import type { ConsoleErrorEntry } from './ports.js';
 
 export type { ConsoleErrorEntry } from './ports.js';
 
-export const consoleErrorsMeta = {
+export const consoleErrorsMeta = definePluginMeta({
   id: 'console-errors',
   kind: 'enricher',
   ...named(
@@ -44,7 +43,7 @@ export const consoleErrorsMeta = {
       },
     },
   },
-} satisfies PluginMeta;
+});
 
 export type ConsoleErrorsOptions = {
   collector?: DiagnosticCollector<ConsoleErrorEntry>;
@@ -55,7 +54,7 @@ export type ConsoleErrorsOptions = {
 
 export function createConsoleErrorsEnricher(
   options: ConsoleErrorsOptions = {},
-): EnricherPlugin {
+): EnricherPlugin & { readonly id: 'console-errors' } {
   const { config } = parseConfig(consoleErrorsMeta.configSchema, options.config);
   const windowMs = Number(config.windowMs);
   const maxEntries = Number(config.maxEntries);

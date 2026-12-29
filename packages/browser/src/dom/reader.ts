@@ -516,6 +516,7 @@ export class ElementReader {
   }
 
   facts(element: Element): ElementFacts {
+    if (isPrivate(element)) return { text: '', fingerprint: '', isPrivate: true };
     const attribute = (name: string) => {
       const value = element.getAttribute(name)?.trim();
       return value ? shorten(value, MAX_ATTRIBUTE) : undefined;
@@ -524,7 +525,6 @@ export class ElementReader {
     const testId = TEST_ID_ATTRIBUTES.map(attribute).find((value) => value !== undefined);
     const role = attribute('role');
     const base = { ...(id && { id }), ...(testId && { testId }), ...(role && { role }) };
-    if (isPrivate(element)) return { ...base, text: '', fingerprint: '', isPrivate: true };
 
     const rawAria = element.getAttribute('aria-label')?.trim();
     let ariaLabel: string | undefined;

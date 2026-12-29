@@ -1,10 +1,9 @@
 import type { DomEnrichment, EnricherPlugin } from '@ua/core';
 import type { PluginConfig } from './config-schema.js';
-import type { PluginMeta } from './meta.js';
-import { pluginBase } from './meta.js';
+import { definePluginMeta, pluginBase } from './meta.js';
 import type { DomHitPort } from './ports.js';
 
-export const domHybridMeta: PluginMeta = {
+export const domHybridMeta = definePluginMeta({
   id: 'dom-hybrid-enricher',
   kind: 'enricher',
   label: '网页元素信息',
@@ -30,7 +29,7 @@ export const domHybridMeta: PluginMeta = {
       },
     },
   },
-};
+});
 
 function withoutSource(dom: DomEnrichment): DomEnrichment {
   if (dom.status !== 'matched') return dom;
@@ -51,7 +50,7 @@ function withoutProdProps(dom: DomEnrichment): DomEnrichment {
 
 export function createDomHybridEnricher(
   options: { domHit?: DomHitPort; config?: PluginConfig } = {},
-): EnricherPlugin {
+): EnricherPlugin & { readonly id: 'dom-hybrid-enricher' } {
   const { domHit } = options;
   const includeSource = options.config?.sourceLocation === true;
   const allowProdReact = options.config?.prodComponentHints === true;

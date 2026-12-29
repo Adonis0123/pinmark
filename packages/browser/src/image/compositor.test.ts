@@ -122,24 +122,33 @@ describe('createImageCompositor', () => {
     expect(await crop(1)).toEqual({ width: 4, height: 4, black: ['1,1'] });
   });
 
-  it.each(calls)('%s rejects when the asset is only a link', async (_name, call) => {
+  it('rejects url-only assets across redact, annotate, and crop', async () => {
     const link: ImageAsset = { kind: 'url', url: 'https://cdn.test/a.png', reason: 'cors' };
-    const error = await call(createImageCompositor(), link).catch((e: unknown) => e);
-    expect(isImageUnreadableError(error)).toBe(true);
-    expect((error as ImageUnreadableError).reason).toBe('cors');
+    for (const [name, call] of calls) {
+      const error = await call(createImageCompositor(), link).catch((e: unknown) => e);
+      expect(isImageUnreadableError(error), name).toBe(true);
+      expect((error as ImageUnreadableError).reason, name).toBe('cors');
+    }
   });
 
-  it.each(calls)('%s rejects when the image cannot be decoded', async (_name, call) => {
+  it('rejects undecodable images across redact, annotate, and crop', async () => {
     vi.stubGlobal('createImageBitmap', () => Promise.reject(new Error('bad data')));
-    await expect(call(createImageCompositor(), asset)).rejects.toMatchObject({ reason: 'decode' });
+    for (const [name, call] of calls) {
+      await expect(call(createImageCompositor(), asset), name).rejects.toMatchObject({
+        reason: 'decode',
+      });
+    }
   });
 
-  it.each(calls)('%s stops when aborted', async (_name, call) => {
-    const controller = new AbortController();
-    const pending = call(createImageCompositor(), asset, controller.signal);
-    controller.abort(new Error('cancelled'));
-    await expect(pending).rejects.toThrow('cancelled');
-    expect(close).toHaveBeenCalledOnce();
+  it('stops when aborted across redact, annotate, and crop and closes the bitmap', async () => {
+    for (const [name, call] of calls) {
+      close.mockClear();
+      const controller = new AbortController();
+      const pending = call(createImageCompositor(), asset, controller.signal);
+      controller.abort(new Error('cancelled'));
+      await expect(pending, name).rejects.toThrow('cancelled');
+      expect(close, name).toHaveBeenCalledOnce();
+    }
   });
 
   it('rejects invalid masks', async () => {

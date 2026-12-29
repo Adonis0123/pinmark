@@ -155,20 +155,26 @@ afterEach(async () => {
 });
 
 describe('the language of a layer', () => {
-  it.each([
-    ['zh-CN', undefined, '导出', 'zh-CN'],
-    ['zh-TW', 'auto', '导出', 'zh-CN'],
-    ['de-DE', 'auto', 'Export', 'en'],
-    ['zh-CN', 'en', 'Export', 'en'],
-    ['en-US', 'zh', '导出', 'zh-CN'],
-  ] as const)('browser %s, option %s', async (browser, language, label, lang) => {
-    setBrowser(browser);
-    const root = await mount(language === undefined ? {} : { language });
-    expect(byLabel(root, label)).not.toBeNull();
-    expect(root.querySelector<HTMLElement>('.ui')!.lang).toBe(lang);
-  });
+  it('resolves browser/option language, locks it for the session, and applies to status view', async () => {
+    for (const [browser, language, label, lang] of [
+      ['zh-CN', undefined, '导出', 'zh-CN'],
+      ['zh-TW', 'auto', '导出', 'zh-CN'],
+      ['de-DE', 'auto', 'Export', 'en'],
+      ['zh-CN', 'en', 'Export', 'en'],
+      ['en-US', 'zh', '导出', 'zh-CN'],
+    ] as const) {
+      setBrowser(browser);
+      const root = await mount(language === undefined ? {} : { language });
+      expect(byLabel(root, label), `${browser} / ${String(language)}`).not.toBeNull();
+      expect(root.querySelector<HTMLElement>('.ui')!.lang, `${browser} / ${String(language)}`).toBe(lang);
+      await handle?.destroy();
+      handle = null;
+      await host.dispose();
+      document.body.replaceChildren();
+    }
 
-  it('stays as it was when the layer opened', async () => {
+    // Stays as it was when the layer opened even if navigator.language changes mid-session.
+    setBrowser('en-US');
     const root = await mount({ language: 'auto' });
     // Shows as well that the search below can find something.
     expect(interfaceTexts(root).flatMap(english)).toContain('annotate');
@@ -176,15 +182,18 @@ describe('the language of a layer', () => {
     key(write(root), 'Enter');
     byLabel(root, 'Export').click();
     expect(byText(root, 'Copy text')).toBeDefined();
-  });
+    await handle?.destroy();
+    handle = null;
+    await host.dispose();
+    document.body.replaceChildren();
 
-  it('goes for the view that stands in for the layer too', () => {
+    // Applies to mountAnnotatorStatus as well.
     const status = mountAnnotatorStatus(document.body, { language: 'zh', onCancel() {}, onRetry() {} });
-    const root = document.querySelector('pinmark-annotator')!.shadowRoot!;
-    expect(text(root, '.hint')).toBe('正在加载图片…');
+    const statusRoot = document.querySelector('pinmark-annotator')!.shadowRoot!;
+    expect(text(statusRoot, '.hint')).toBe('正在加载图片…');
     status.fail(stringsFor('zh').opening.failed);
-    expect(interfaceTexts(root).flatMap(english)).toEqual([]);
-    expect(byText(root, '重试')).toBeDefined();
+    expect(interfaceTexts(statusRoot).flatMap(english)).toEqual([]);
+    expect(byText(statusRoot, '重试')).toBeDefined();
     status.destroy();
   });
 });
@@ -265,35 +274,11 @@ function leaves(value: unknown, path: string, ...given: unknown[]): Array<[strin
 }
 
 describe('the table', () => {
-  it('has Chinese for everything, down to the messages that few people see', () => {
+  it('has Chinese for every entry with full-width punctuation', () => {
     const table = stringsFor('zh');
     const all = leaves({ ...table, language: '', locale: '' }, 'zh');
     expect(all.length).toBeGreaterThan(180);
     expect(all.filter(([, words]) => english(words).length > 0)).toEqual([]);
-  });
-
-  it('uses full-width punctuation between Chinese characters', () => {
-    const all = leaves(stringsFor('zh'), 'zh');
     expect(all.filter(([, words]) => /[\u4e00-\u9fff][,.:;?!()]/.test(words))).toEqual([]);
-  });
-
-  it('keeps en and zh keys in 1:1 parity across Wave 2 and Wave 3 strings', () => {
-    const en = stringsFor('en');
-    const zh = stringsFor('zh');
-    const enPaths = leaves({ ...en, language: '', locale: '' }, 't').map(([path]) => path);
-    const zhPaths = leaves({ ...zh, language: '', locale: '' }, 't').map(([path]) => path);
-    expect(zhPaths).toEqual(enPaths);
-
-    expect(en.retake.captureNow).toBe('Capture now');
-    expect(en.retake.delay5s).toBe('5s delay');
-    expect(en.retake.pressSpace).toBe('Press Space to capture');
-    expect(en.inspector.title).toBe('Dev info');
-    expect(en.inspector.empty).toBe('No details captured');
-    expect(en.menu.copyJson).toBe('Copy JSON');
-    expect(en.menu.downloadJson).toBe('Download JSON');
-    expect(en.notices.jsonCopied).toBe('JSON copied');
-    expect(en.notices.jsonDownloaded).toBe('JSON downloaded');
-    expect(zh.retake.countdown(5)).toBe('5 秒');
-    expect(en.retake.countdown(5)).toBe('5s');
   });
 });

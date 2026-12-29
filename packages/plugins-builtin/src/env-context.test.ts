@@ -24,7 +24,7 @@ function source(
 }
 
 describe('collectEnvContext', () => {
-  it('prefers userAgentData and ignores the fake brand', () => {
+  it('prefers userAgentData ignoring fake brands, and falls back to Chromium then user agent', () => {
     const env = collectEnvContext({
       source: source({
         userAgent: 'garbage',
@@ -40,9 +40,7 @@ describe('collectEnvContext', () => {
     });
     expect(env?.browser).toEqual({ name: 'Chrome', version: '159' });
     expect(env?.os).toEqual({ name: 'macOS', platform: 'MacIntel' });
-  });
 
-  it('falls back to Chromium, then to the user agent when there are no brands', () => {
     const only = (brands: Array<{ brand: string; version: string }>) =>
       collectEnvContext({ source: source({ userAgentData: { brands } }) })?.browser;
     expect(only([{ brand: 'Chromium', version: '150' }])).toEqual({
@@ -52,33 +50,36 @@ describe('collectEnvContext', () => {
     expect(only([])).toEqual({ name: 'Chrome', version: '159.0.0.0' });
   });
 
-  it.each([
-    [MAC_CHROME, 'Chrome', '159.0.0.0', { name: 'macOS' }],
-    [`${MAC_CHROME} Edg/159.0.1.2`, 'Microsoft Edge', '159.0.1.2', { name: 'macOS' }],
-    [
-      'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0',
-      'Firefox',
-      '140.0',
-      { name: 'Windows' },
-    ],
-    [
-      'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1',
-      'Safari',
-      '18.2',
-      { name: 'iOS', version: '18.2' },
-    ],
-    [
-      'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36',
-      'Chrome',
-      '159.0.0.0',
-      { name: 'Android' },
-    ],
-    ['', '', '', { name: '' }],
-    ['curl/8', '', '', { name: '' }],
-  ])('parses %s', (userAgent, name, version, os) => {
-    const env = collectEnvContext({ source: source({ userAgent }) });
-    expect(env?.browser).toEqual({ name, version });
-    expect(env?.os).toEqual({ platform: 'MacIntel', ...os });
+  it('parses browser and OS from user agent strings', () => {
+    const cases: Array<[string, string, string, { name: string; version?: string }]> = [
+      [MAC_CHROME, 'Chrome', '159.0.0.0', { name: 'macOS' }],
+      [`${MAC_CHROME} Edg/159.0.1.2`, 'Microsoft Edge', '159.0.1.2', { name: 'macOS' }],
+      [
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0',
+        'Firefox',
+        '140.0',
+        { name: 'Windows' },
+      ],
+      [
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1',
+        'Safari',
+        '18.2',
+        { name: 'iOS', version: '18.2' },
+      ],
+      [
+        'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36',
+        'Chrome',
+        '159.0.0.0',
+        { name: 'Android' },
+      ],
+      ['', '', '', { name: '' }],
+      ['curl/8', '', '', { name: '' }],
+    ];
+    for (const [userAgent, name, version, os] of cases) {
+      const env = collectEnvContext({ source: source({ userAgent }) });
+      expect(env?.browser, userAgent || '<empty>').toEqual({ name, version });
+      expect(env?.os, userAgent || '<empty>').toEqual({ platform: 'MacIntel', ...os });
+    }
   });
 
   it('redacts the address and the title', () => {
@@ -87,13 +88,12 @@ describe('collectEnvContext', () => {
     expect(env?.title).toBe('订单 REDACTED');
   });
 
-  it.each([undefined, NaN, 0, -1, Infinity])('leaves the zoom out when it is %s', (pageZoom) => {
-    const env = collectEnvContext({ source: source(), pageZoom });
-    expect(env).not.toHaveProperty('pageZoom');
-    expect(env?.dpr).toBe(2.2);
-  });
-
-  it('keeps a measured zoom', () => {
+  it('leaves invalid zoom out and keeps a measured zoom', () => {
+    for (const pageZoom of [undefined, NaN, 0, -1, Infinity]) {
+      const env = collectEnvContext({ source: source(), pageZoom });
+      expect(env, `pageZoom=${String(pageZoom)}`).not.toHaveProperty('pageZoom');
+      expect(env?.dpr, `pageZoom=${String(pageZoom)}`).toBe(2.2);
+    }
     expect(collectEnvContext({ source: source(), pageZoom: 1.1 })?.pageZoom).toBe(1.1);
   });
 
@@ -120,7 +120,7 @@ describe('collectEnvContext', () => {
 });
 
 describe('env-context enricher in a host', () => {
-  it('ends up where core looks for the environment', async () => {
+  it('ends up where core looks for the environment and adds nothing when unreadable', async () => {
     const host = await hostWith([createEnvContextEnricher({ collect: () => ENV })]);
     let session = pinned(mediaSession());
     const itemId = session.items[0]!.id;
@@ -134,11 +134,8 @@ describe('env-context enricher in a host', () => {
     const [body, environment] = formatAnnotatedMarkdown(session).split('## Environment');
     expect(environment).toContain('PAGE-TITLE');
     expect(body).not.toContain('PAGE-TITLE');
-  });
 
-  it('adds nothing when the environment cannot be read', async () => {
-    const plugin = createEnvContextEnricher({ collect: vi.fn(() => undefined) });
-    const result = await plugin.enrichItem({} as never, {} as never);
-    expect(result).toEqual({});
+    const empty = createEnvContextEnricher({ collect: vi.fn(() => undefined) });
+    expect(await empty.enrichItem({} as never, {} as never)).toEqual({});
   });
 });

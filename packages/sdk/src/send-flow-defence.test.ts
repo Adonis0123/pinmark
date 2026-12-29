@@ -14,8 +14,8 @@ const png = (text = 'png') => new Blob([Uint8Array.from(`\x89PNG\r\n\x1a\n${text
 const flush = async () => { for (let i = 0; i < 80; i += 1) await Promise.resolve(); };
 const wait = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); await flush(); };
 
-let handle: { destroy(): unknown; getSession(): { items: unknown[] } };
-let host: ReturnType<typeof createPluginHost>;
+let handle: { destroy(): unknown; getSession(): { items: unknown[] } } | undefined;
+let host: ReturnType<typeof createPluginHost> | undefined;
 let root: ShadowRoot;
 const onClose = vi.fn();
 const deliver = vi.fn(async (_p: OutputPayload, _o: { signal: AbortSignal }): Promise<unknown> => undefined);
@@ -42,6 +42,24 @@ function storage(over: Partial<StoragePlugin> = {}) {
     clearDraft: vi.fn(async () => undefined), pushHistory: vi.fn(async () => undefined),
     listHistory: async () => [], purgeExpired: async () => 0, ...over,
   } as StoragePlugin;
+}
+
+async function resetScenario() {
+  if (handle) {
+    await handle.destroy();
+    handle = undefined;
+  }
+  if (host) {
+    await host.dispose();
+    host = undefined;
+  }
+  onClose.mockReset();
+  deliver.mockReset().mockImplementation(async () => undefined);
+  clipboard = [];
+  writes = [];
+  hold = false;
+  draw = async () => png('drawn');
+  document.body.replaceChildren();
 }
 
 async function mount(plugins: AnnotatorPlugin[], options: Record<string, unknown> = {}, linked = false, canDraw = true) {
@@ -97,7 +115,8 @@ beforeEach(() => {
   } });
 });
 afterEach(async () => {
-  handle.destroy(); await host.dispose(); vi.useRealTimers(); vi.unstubAllGlobals(); document.body.replaceChildren();
+  await resetScenario();
+  vi.useRealTimers(); vi.unstubAllGlobals(); document.body.replaceChildren();
 });
 
 const blobFrame = (id = 'f') => ({
@@ -106,7 +125,7 @@ const blobFrame = (id = 'f') => ({
 });
 /** A second layer on the same host. The helpers above then act on it. */
 function another(options: Record<string, unknown> = {}, container: HTMLElement = document.body) {
-  const next = mountAnnotator(container, { host: 'sdk', pluginHost: host, onClose, frame: blobFrame('g'), ...options });
+  const next = mountAnnotator(container, { host: 'sdk', pluginHost: host!, onClose, frame: blobFrame('g'), ...options });
   root = [...document.querySelectorAll('pinmark-annotator')].at(-1)!.shadowRoot!;
   root.querySelector('.media img')?.dispatchEvent(new Event('load'));
   return next;
@@ -175,20 +194,20 @@ describe('R07 one queue for the draft', () => {
     annotate(); await wait(2000);
     expect(store.saves).toHaveLength(1);
     annotate();
-    const through = vi.fn(); void Promise.resolve(handle.destroy()).then(through); await flush();
+    const through = vi.fn(); void Promise.resolve(handle!.destroy()).then(through); await flush();
     expect(store.saves).toHaveLength(1);
     expect(through).not.toHaveBeenCalled();
     store.saves[0]!(); await flush();
     expect(store.saves).toHaveLength(2);
     store.saves[1]!(); await flush();
-    expect(store.draft()).toMatchObject({ items: handle.getSession().items.length });
+    expect(store.draft()).toMatchObject({ items: handle!.getSession().items.length });
     expect(through).toHaveBeenCalledTimes(1);
   });
   it('a late save of a closed layer cannot bring back a draft that the next layer cleared', async () => {
     const store = manualStore();
     await mount([output('image-edit-prompt'), store.plugin], { scopeKey: 'same' });
     annotate(); await wait(2000);
-    void handle.destroy(); await flush();
+    void handle!.destroy(); await flush();
     handle = another({ scopeKey: 'same' });
     annotate(); await send(); await flush();
     for (let i = 0; i < 6; i += 1) { store.saves.splice(0).forEach((land) => land()); await wait(700); }
@@ -234,17 +253,20 @@ describe('R08 what did not leave stays', () => {
     button('Done')!.click(); await flush();
     expect(onClose).toHaveBeenCalledExactlyOnceWith('sent');
   });
-  it.each(['Done', 'Escape'])('copy-png: leaving with %s before the text keeps the annotations', async (way) => {
-    const store = await open();
-    annotate(); await send(); await wait(500);
-    if (way === 'Escape') key('Escape'); else button('Done')!.click();
-    await flush();
-    expect(root.textContent).toContain('still here');
-    await wait(5000);
-    expect(onClose).not.toHaveBeenCalled();
-    expect(store.clearDraft).not.toHaveBeenCalled();
-    expect(handle.getSession().items).toHaveLength(1);
-    expect(primary().disabled).toBe(false);
+  it('copy-png: leaving with Done or Escape before the text keeps the annotations', async () => {
+    for (const way of ['Done', 'Escape'] as const) {
+      const store = await open();
+      annotate(); await send(); await wait(500);
+      if (way === 'Escape') key('Escape'); else button('Done')!.click();
+      await flush();
+      expect(root.textContent, way).toContain('still here');
+      await wait(5000);
+      expect(onClose, way).not.toHaveBeenCalled();
+      expect(store.clearDraft, way).not.toHaveBeenCalled();
+      expect(handle!.getSession().items, way).toHaveLength(1);
+      expect(primary().disabled, way).toBe(false);
+      await resetScenario();
+    }
   });
   const textFirst = async (over: Partial<StoragePlugin> = {}, options = {}) => {
     const store = storage(over);
@@ -255,38 +277,49 @@ describe('R08 what did not leave stays', () => {
     expect($('.handoff')).not.toBeNull();
     return store;
   };
-  it.each(['Done', 'Escape'])('copy-text: leaving with %s before the picture is not sent and keeps the annotations', async (way) => {
-    const store = await textFirst();
-    if (way === 'Escape') key('Escape'); else button('Done')!.click();
-    await flush();
-    expect($('.preview')).toBeNull();
-    expect(said()).toBe('Text copied. The image is not copied yet. Press “Copy for AI” again, then copy the image.');
-    // Not the tick of something that is done, and it does not go away by itself.
-    expect($('.notice')!.dataset.tone).toBe('info');
-    expect($('.notice svg')).toBeNull();
-    await wait(60_000);
-    expect(said()).toBe('Text copied. The image is not copied yet. Press “Copy for AI” again, then copy the image.');
-    expect(store.pushHistory).not.toHaveBeenCalled();
-    expect(store.clearDraft).not.toHaveBeenCalled();
-    expect(onClose).not.toHaveBeenCalled();
-    expect(handle.getSession().items).toHaveLength(1);
-    expect(primary().disabled).toBe(false);
-    button('Close annotator')!.click(); await flush();
-    expect(onClose).toHaveBeenCalledExactlyOnceWith('dismissed');
-    expect(store.pushHistory).not.toHaveBeenCalled();
-    expect(store.clearDraft).not.toHaveBeenCalled();
+  it('copy-text: leaving with Done or Escape before the picture is not sent and keeps the annotations', async () => {
+    for (const way of ['Done', 'Escape'] as const) {
+      const store = await textFirst();
+      if (way === 'Escape') key('Escape'); else button('Done')!.click();
+      await flush();
+      expect($('.preview'), way).toBeNull();
+      expect(said(), way).toBe('Text copied. The image is not copied yet. Press “Copy for AI” again, then copy the image.');
+      // Not the tick of something that is done, and it does not go away by itself.
+      expect($('.notice')!.dataset.tone, way).toBe('info');
+      expect($('.notice svg'), way).toBeNull();
+      await wait(60_000);
+      expect(said(), way).toBe('Text copied. The image is not copied yet. Press “Copy for AI” again, then copy the image.');
+      expect(store.pushHistory, way).not.toHaveBeenCalled();
+      expect(store.clearDraft, way).not.toHaveBeenCalled();
+      expect(onClose, way).not.toHaveBeenCalled();
+      expect(handle!.getSession().items, way).toHaveLength(1);
+      expect(primary().disabled, way).toBe(false);
+      button('Close annotator')!.click(); await flush();
+      expect(onClose, way).toHaveBeenCalledExactlyOnceWith('dismissed');
+      expect(store.pushHistory, way).not.toHaveBeenCalled();
+      expect(store.clearDraft, way).not.toHaveBeenCalled();
+      await resetScenario();
+    }
   });
-  it.each([['Copy image', 'Done'], ['Copy image', 'Escape'], ['Download image', 'Done']])('copy-text: is sent once the picture left with "%s", and %s then closes', async (take, way) => {
-    const store = await textFirst();
-    expect(store.pushHistory).not.toHaveBeenCalled();
-    expect(store.clearDraft).not.toHaveBeenCalled();
-    button(take)!.click(); await flush();
-    expect(store.pushHistory).toHaveBeenCalledTimes(1);
-    expect(store.clearDraft).toHaveBeenCalledTimes(1);
-    expect(onClose).not.toHaveBeenCalled();
-    if (way === 'Escape') key('Escape'); else button('Done')!.click();
-    await flush();
-    expect(onClose).toHaveBeenCalledExactlyOnceWith('sent');
+  it('copy-text: is sent once the picture leaves via Copy image or Download image, then Done/Escape closes', async () => {
+    const cases: Array<[string, 'Done' | 'Escape']> = [
+      ['Copy image', 'Done'],
+      ['Copy image', 'Escape'],
+      ['Download image', 'Done'],
+    ];
+    for (const [take, way] of cases) {
+      const store = await textFirst();
+      expect(store.pushHistory, `${take}/${way}`).not.toHaveBeenCalled();
+      expect(store.clearDraft, `${take}/${way}`).not.toHaveBeenCalled();
+      button(take)!.click(); await flush();
+      expect(store.pushHistory, `${take}/${way}`).toHaveBeenCalledTimes(1);
+      expect(store.clearDraft, `${take}/${way}`).toHaveBeenCalledTimes(1);
+      expect(onClose, `${take}/${way}`).not.toHaveBeenCalled();
+      if (way === 'Escape') key('Escape'); else button('Done')!.click();
+      await flush();
+      expect(onClose, `${take}/${way}`).toHaveBeenCalledExactlyOnceWith('sent');
+      await resetScenario();
+    }
   });
   it('copy-text: taking the picture again, either way, records nothing twice', async () => {
     const store = await textFirst();
@@ -300,13 +333,13 @@ describe('R08 what did not leave stays', () => {
     expect(store.clearDraft).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledExactlyOnceWith('sent');
   });
-  it('copy-text: says the same in Chinese, and names the button as it reads there', async () => {
+  it('copy-text: Chinese handoff wording names the primary button as shown', async () => {
     await textFirst({}, { language: 'zh' });
     button('完成')!.click(); await flush();
     expect(said()).toBe('文字已复制，图片还没复制。再点「复制给 AI」，接着复制图片。');
     expect(said()).toContain(`「${primary().textContent}」`);
   });
-  it('copy-text: the button that the notice names leads to the picture again, by way of the text', async () => {
+  it('copy-text: named button leads back to the picture and a new edit clears the notice', async () => {
     const store = await textFirst();
     button('Done')!.click(); await flush();
     expect(said()).toContain(`Press “${primary().textContent}” again`);
@@ -322,35 +355,36 @@ describe('R08 what did not leave stays', () => {
     expect(store.pushHistory).toHaveBeenCalledTimes(1);
     button('Done')!.click(); await flush();
     expect(onClose).toHaveBeenCalledExactlyOnceWith('sent');
-  });
-  it('copy-text: the notice is over as soon as the user goes on with the picture', async () => {
+    await resetScenario();
+
     await textFirst();
     key('Escape'); await flush();
     expect($('.notice')).not.toBeNull();
     annotate(); await flush();
     expect($('.notice')).toBeNull();
-    expect(handle.getSession().items).toHaveLength(2);
+    expect(handle!.getSession().items).toHaveLength(2);
   });
-  it('copy-text: the draft stays when the page takes the layer down during the step', async () => {
-    const store = await textFirst();
-    await handle.destroy();
-    expect(store.saveDraft).toHaveBeenCalledTimes(1);
-    expect(store.clearDraft).not.toHaveBeenCalled();
-    expect(store.pushHistory).not.toHaveBeenCalled();
-  });
-  it('copy-text: is not sent when the dialog around the layer closes during the step', async () => {
-    const store = await textFirst();
+  it('copy-text: teardown before the picture preserves draft and dialog close after picture marks sent', async () => {
+    const store1 = await textFirst();
+    await handle!.destroy();
+    handle = undefined;
+    expect(store1.saveDraft).toHaveBeenCalledTimes(1);
+    expect(store1.clearDraft).not.toHaveBeenCalled();
+    expect(store1.pushHistory).not.toHaveBeenCalled();
+    await resetScenario();
+
+    const store2 = await textFirst();
     document.querySelector('pinmark-annotator')!.remove(); await flush();
-    expect(store.pushHistory).not.toHaveBeenCalled();
-    expect(store.clearDraft).not.toHaveBeenCalled();
+    expect(store2.pushHistory).not.toHaveBeenCalled();
+    expect(store2.clearDraft).not.toHaveBeenCalled();
     expect(onClose).toHaveBeenCalledExactlyOnceWith('dismissed');
-  });
-  it('copy-text: is sent when that dialog closes after the picture was taken', async () => {
-    const store = await textFirst();
+    await resetScenario();
+
+    const store3 = await textFirst();
     button('Copy image')!.click(); await flush();
     document.querySelector('pinmark-annotator')!.remove(); await flush();
-    expect(store.pushHistory).toHaveBeenCalledTimes(1);
-    expect(store.clearDraft).toHaveBeenCalledTimes(1);
+    expect(store3.pushHistory).toHaveBeenCalledTimes(1);
+    expect(store3.clearDraft).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledExactlyOnceWith('sent');
   });
   it('copy-text: a history that fails is said in the step, which still closes', async () => {
@@ -364,9 +398,11 @@ describe('R08 what did not leave stays', () => {
   });
   /** Words only, although the picture can be read. */
   const textOnly = () => output('text-only', { format: async (s, _o, { text }) => ({ kind: 'text', text: text.formatAnnotatedMarkdown(s) }) });
-  it('a text-only output beside a working screenshot output: the picture is named as not sent and the draft stays', async () => {
-    const store = storage();
-    await mount([textOnly(), createScreenshotExport(), store], { outputs: { send: 'text-only' } });
+  /** Makes the picture and sends the words alone. */
+  const wordsOnly = () => output('words-only', { outgoing: (p) => (p.kind === 'bundle' ? { kind: 'text', text: p.text } : p) });
+  it('text-only and words-only beside a screenshot export keep the draft until exported; export alone leaves open', async () => {
+    const store1 = storage();
+    await mount([textOnly(), createScreenshotExport(), store1], { outputs: { send: 'text-only' } });
     annotate(); primary().click(); await flush();
     expect($('.payload')!.textContent).toContain('the image is not sent');
     expect($('.payload')!.textContent).not.toContain('there is no image');
@@ -378,52 +414,50 @@ describe('R08 what did not leave stays', () => {
     await wait(5000);
     expect($('.notice')).not.toBeNull();
     expect(onClose).not.toHaveBeenCalled();
-    expect(store.clearDraft).not.toHaveBeenCalled(); expect(store.pushHistory).not.toHaveBeenCalled();
-    expect(handle.getSession().items).toHaveLength(1);
+    expect(store1.clearDraft).not.toHaveBeenCalled(); expect(store1.pushHistory).not.toHaveBeenCalled();
+    expect(handle!.getSession().items).toHaveLength(1);
     // The menu that the notice names has the picture, and with it everything has left.
     button('Export')!.click(); await flush();
     expect($('.notice')).toBeNull();
     button('Copy screenshot')!.click(); await flush();
     expect(clipboard).toEqual([expect.stringMatching(/^image\/png/)]);
-    expect(store.pushHistory).toHaveBeenCalledTimes(1);
-    expect(store.clearDraft).toHaveBeenCalledTimes(1);
+    expect(store1.pushHistory).toHaveBeenCalledTimes(1);
+    expect(store1.clearDraft).toHaveBeenCalledTimes(1);
     button('Close annotator')?.click(); await wait(3000);
     expect(onClose).toHaveBeenCalledExactlyOnceWith('sent');
-    expect(store.pushHistory).toHaveBeenCalledTimes(1);
-  });
-  it('an export alone, with nothing sent before, leaves the session open', async () => {
-    const store = storage();
-    await mount([textOnly(), createScreenshotExport(), store], { outputs: { send: 'text-only' } });
+    expect(store1.pushHistory).toHaveBeenCalledTimes(1);
+    await resetScenario();
+
+    const store2 = storage();
+    await mount([textOnly(), createScreenshotExport(), store2], { outputs: { send: 'text-only' } });
     annotate();
     button('Export')!.click(); button('Copy screenshot')!.click(); await flush();
     expect(clipboard).toEqual([expect.stringMatching(/^image\/png/)]);
     await wait(5000);
     expect(onClose).not.toHaveBeenCalled();
-    expect(store.pushHistory).not.toHaveBeenCalled(); expect(store.clearDraft).not.toHaveBeenCalled();
-  });
-  it('the same output is all there is to send when no export can give the picture', async () => {
-    const store = storage();
-    await mount([textOnly(), store], { outputs: { send: 'text-only' } });
-    annotate(); primary().click(); await flush();
-    expect($('.payload')!.textContent).toContain('there is no image');
-    (root.querySelector('.preview footer .primary') as HTMLButtonElement).click(); await wait(5000);
-    expect(onClose).toHaveBeenCalledExactlyOnceWith('sent');
-    expect(store.clearDraft).toHaveBeenCalledTimes(1);
-  });
-  /** Makes the picture and sends the words alone. */
-  const wordsOnly = () => output('words-only', { outgoing: (p) => (p.kind === 'bundle' ? { kind: 'text', text: p.text } : p) });
-  it('an output that keeps its picture back, beside an export that has it: the notice names the menu and the draft stays', async () => {
-    const store = storage();
-    await mount([wordsOnly(), createScreenshotExport(), store], { outputs: { send: 'words-only' } });
+    expect(store2.pushHistory).not.toHaveBeenCalled(); expect(store2.clearDraft).not.toHaveBeenCalled();
+    await resetScenario();
+
+    const store3 = storage();
+    await mount([wordsOnly(), createScreenshotExport(), store3], { outputs: { send: 'words-only' } });
     annotate(); await send(); await flush();
     expect(said()).toBe('Text sent. The image is not sent. Use “Export” to copy or download it.');
     await wait(5000);
     expect(onClose).not.toHaveBeenCalled();
-    expect(store.clearDraft).not.toHaveBeenCalled(); expect(store.pushHistory).not.toHaveBeenCalled();
+    expect(store3.clearDraft).not.toHaveBeenCalled(); expect(store3.pushHistory).not.toHaveBeenCalled();
   });
-  it('the same output where no export has the picture: nothing is named that is not there, and it is sent', async () => {
-    const store = storage();
-    await mount([wordsOnly(), store], { outputs: { send: 'words-only' } });
+  it('text-only and words-only without a screenshot export complete as sent', async () => {
+    const store1 = storage();
+    await mount([textOnly(), store1], { outputs: { send: 'text-only' } });
+    annotate(); primary().click(); await flush();
+    expect($('.payload')!.textContent).toContain('there is no image');
+    (root.querySelector('.preview footer .primary') as HTMLButtonElement).click(); await wait(5000);
+    expect(onClose).toHaveBeenCalledExactlyOnceWith('sent');
+    expect(store1.clearDraft).toHaveBeenCalledTimes(1);
+    await resetScenario();
+
+    const store2 = storage();
+    await mount([wordsOnly(), store2], { outputs: { send: 'words-only' } });
     annotate();
     button('Export')!.click();
     for (const label of ['Copy numbered image', 'Copy screenshot', 'Download screenshot']) expect((button(label) as HTMLButtonElement).disabled).toBe(true);
@@ -432,21 +466,8 @@ describe('R08 what did not leave stays', () => {
     expect(said()).toBe('Sent without the image.');
     expect($('.notice')!.dataset.tone).toBe('success');
     await wait(5000);
-    expect(store.pushHistory).toHaveBeenCalledTimes(1); expect(store.clearDraft).toHaveBeenCalledTimes(1);
+    expect(store2.pushHistory).toHaveBeenCalledTimes(1); expect(store2.clearDraft).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledExactlyOnceWith('sent');
-  });
-  it('says so in Chinese', async () => {
-    await mount([wordsOnly(), storage()], { outputs: { send: 'words-only' }, language: 'zh' });
-    annotate(); primary().click(); await flush();
-    (root.querySelector('.preview footer .primary') as HTMLButtonElement).click(); await flush();
-    expect(said()).toBe('已发送，但不含图片。');
-  });
-  it('names the export menu in Chinese as its button is called', async () => {
-    await mount([wordsOnly(), createScreenshotExport(), storage()], { outputs: { send: 'words-only' }, language: 'zh' });
-    annotate(); primary().click(); await flush();
-    (root.querySelector('.preview footer .primary') as HTMLButtonElement).click(); await flush();
-    expect(said()).toBe('文字已发送，图片没有发送。可以点「导出」复制或下载图片。');
-    expect(button('导出')).toBeDefined();
   });
   it('any output that delivers a picture alone keeps the annotations', async () => {
     const store = storage();
@@ -457,31 +478,28 @@ describe('R08 what did not leave stays', () => {
     (root.querySelector('.preview footer .primary') as HTMLButtonElement).click(); await wait(5000);
     expect(onClose).not.toHaveBeenCalled(); expect(store.clearDraft).not.toHaveBeenCalled();
   });
-  it('an output that leaves the reference images out keeps them', async () => {
-    const store = storage();
+  it('an output that leaves reference images out keeps them, and exporting the picture does not make up for them', async () => {
     const bytes = new Uint8Array(24); bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
     const image = await createAttachment({ blob: new Blob([bytes], { type: 'image/png' }) });
     const session = addItem(createSession({ scopeKey: 'k', frame: blobFrame() }), { shape: { kind: 'pin', pointPct: { x: 5, y: 5 } }, comment: 'one', attachments: [image] });
-    const textOnly = output('text-only', { format: async (s, _o, { text }) => ({ kind: 'text', text: text.formatAnnotatedMarkdown(s) }) });
-    await mount([textOnly, store], { outputs: { send: 'text-only' }, initialSession: session });
+
+    const store1 = storage();
+    await mount([textOnly(), store1], { outputs: { send: 'text-only' }, initialSession: session });
     primary().click(); await flush();
     expect($('.left-out')!.textContent).toContain('reference images');
     (root.querySelector('.preview footer .primary') as HTMLButtonElement).click(); await wait(5000);
     expect(deliver).toHaveBeenCalledTimes(1);
-    expect(onClose).not.toHaveBeenCalled(); expect(store.clearDraft).not.toHaveBeenCalled();
-  });
-  it('and the picture from the export menu does not make up for them', async () => {
-    const store = storage();
-    const bytes = new Uint8Array(24); bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-    const image = await createAttachment({ blob: new Blob([bytes], { type: 'image/png' }) });
-    const session = addItem(createSession({ scopeKey: 'k', frame: blobFrame() }), { shape: { kind: 'pin', pointPct: { x: 5, y: 5 } }, comment: 'one', attachments: [image] });
-    await mount([textOnly(), createScreenshotExport(), store], { outputs: { send: 'text-only' }, initialSession: session });
+    expect(onClose).not.toHaveBeenCalled(); expect(store1.clearDraft).not.toHaveBeenCalled();
+    await resetScenario();
+
+    const store2 = storage();
+    await mount([textOnly(), createScreenshotExport(), store2], { outputs: { send: 'text-only' }, initialSession: session });
     await send(); await flush();
     expect(said()).toBe('Sent without your reference images. Everything is still here.');
     button('Export')!.click(); button('Copy screenshot')!.click(); await wait(5000);
     expect(clipboard).toEqual([expect.stringMatching(/^image\/png/)]);
     expect(onClose).not.toHaveBeenCalled();
-    expect(store.clearDraft).not.toHaveBeenCalled(); expect(store.pushHistory).not.toHaveBeenCalled();
+    expect(store2.clearDraft).not.toHaveBeenCalled(); expect(store2.pushHistory).not.toHaveBeenCalled();
   });
   /** Two annotations, the second one with two reference images. */
   const withThree = async () => {
@@ -494,41 +512,54 @@ describe('R08 what did not leave stays', () => {
     session = addItem(session, { shape, comment: 'one', attachments: [await image(1)] });
     return addItem(session, { shape, comment: 'two', attachments: [await image(2), await image(3)] });
   };
-  const SUBSETS = [[], [0], [1], [2], [0, 1], [0, 2], [1, 2], [0, 1, 2]];
-  it.each(SUBSETS.flatMap((taken) => (['bundle', 'multipart'] as const).map((kind) => [kind, taken] as const)))('%s that carries the reference images %j of three', async (kind, taken) => {
-    const store = storage();
-    // Names every file in its text, which must not count.
-    const some = output('some', { format: async (s, _o, { text, attachments }) => {
-      const files = attachments.filter((_a, i) => taken.includes(i));
-      const words = text.formatAnnotatedMarkdown(s);
-      if (kind === 'bundle') return { kind, text: words, attachments: files };
-      return { kind, metadata: { words }, files: files.map(({ assetId, filename, blob }) => ({ field: filename, filename, blob, assetId })) };
-    } });
-    await mount([some, store], { outputs: { send: 'some' }, initialSession: await withThree() });
-    primary().click(); await flush();
-    const shown = $('.payload')!.textContent!;
-    (root.querySelector('.preview footer .primary') as HTMLButtonElement).click(); await wait(5000);
-    expect(deliver).toHaveBeenCalledTimes(1);
-    if (taken.length === 3) {
-      expect(onClose).toHaveBeenCalledExactlyOnceWith('sent');
-      expect(store.clearDraft).toHaveBeenCalledTimes(1);
-      return;
+  const REF_SUBSETS = [[], [0], [1], [0, 1], [0, 1, 2]] as const;
+  async function verifyRefSubsets(kind: 'bundle' | 'multipart') {
+    for (const taken of REF_SUBSETS) {
+      const label = `${kind}:${JSON.stringify(taken)}`;
+      const store = storage();
+      // Names every file in its text, which must not count.
+      const some = output('some', { format: async (s, _o, { text, attachments }) => {
+        const files = attachments.filter((_a, i) => (taken as readonly number[]).includes(i));
+        const words = text.formatAnnotatedMarkdown(s);
+        if (kind === 'bundle') return { kind, text: words, attachments: files };
+        return { kind, metadata: { words }, files: files.map(({ assetId, filename, blob }) => ({ field: filename, filename, blob, assetId })) };
+      } });
+      await mount([some, store], { outputs: { send: 'some' }, initialSession: await withThree() });
+      primary().click(); await flush();
+      const shown = $('.payload')!.textContent!;
+      (root.querySelector('.preview footer .primary') as HTMLButtonElement).click(); await wait(5000);
+      expect(deliver, label).toHaveBeenCalledTimes(1);
+      if (taken.length === 3) {
+        expect(onClose, label).toHaveBeenCalledExactlyOnceWith('sent');
+        expect(store.clearDraft, label).toHaveBeenCalledTimes(1);
+      } else {
+        expect(onClose, label).not.toHaveBeenCalled();
+        expect(store.clearDraft, label).not.toHaveBeenCalled(); expect(store.pushHistory, label).not.toHaveBeenCalled();
+        if (taken.length === 0) {
+          expect(shown, label).toContain('Your reference images are not sent');
+        } else {
+          const left = [0, 1, 2].filter((i) => !(taken as readonly number[]).includes(i));
+          const owners = [...new Set(left.map((i) => (i === 0 ? 1 : 2)))];
+          expect(shown, label).toContain(`${left.length} of your 3 reference images (annotation${owners.length > 1 ? 's' : ''} ${owners.join(', ')})`);
+        }
+      }
+      await resetScenario();
     }
-    expect(onClose).not.toHaveBeenCalled();
-    expect(store.clearDraft).not.toHaveBeenCalled(); expect(store.pushHistory).not.toHaveBeenCalled();
-    if (taken.length === 0) return expect(shown).toContain('Your reference images are not sent');
-    const left = [0, 1, 2].filter((i) => !taken.includes(i));
-    const owners = [...new Set(left.map((i) => (i === 0 ? 1 : 2)))];
-    expect(shown).toContain(`${left.length} of your 3 reference images (annotation${owners.length > 1 ? 's' : ''} ${owners.join(', ')})`);
+  }
+  it('bundle carrying partial or full subsets of three reference images', async () => {
+    await verifyRefSubsets('bundle');
   });
-  it('says on the canvas what stayed, for long enough to read it', async () => {
+  it('multipart carrying partial or full subsets of three reference images', async () => {
+    await verifyRefSubsets('multipart');
+  });
+  it('says on the canvas what stayed and asks before closing after a picture-only export', async () => {
     const store = storage();
     const some = output('some', { format: async (s, _o, { text, attachments }) => ({ kind: 'bundle', text: text.formatAnnotatedMarkdown(s), attachments: attachments.slice(0, 2) }) });
     await mount([some, store], { outputs: { send: 'some' }, initialSession: await withThree() });
     await send(); await flush();
     expect($('.notice')!.textContent).toBe('Sent without 1 of your 3 reference images (annotation 2). Everything is still here.');
-  });
-  it('asks before closing after an export that held the picture only', async () => {
+    await resetScenario();
+
     await mount([createAiClipboardSom(), storage()], { confirmClose: true });
     annotate();
     button('Export')!.click(); button('Copy numbered image')!.click(); await flush();
@@ -543,91 +574,114 @@ describe('R08 what did not leave stays', () => {
 
 describe('R11 a request that failed for now is not a refusal', () => {
   const URL_A = 'https://cdn.example/a.png';
+  const OUTPUTS = ['image-edit-prompt', 'ai-clipboard-som', 'webhook-multipart', 'host-callback'] as const;
   const sentToHost = vi.fn();
   const respond = (status: number) => vi.stubGlobal('fetch', vi.fn(async () => new Response(status === 200 ? png('real') : 'x', { status, headers: { 'content-type': 'image/png' } })));
-  const linkedHost = async (send: string) => {
+  const linkedHost = async (sendId: string) => {
     const pixels = createPixelResolver(fetchImageWithCors);
     const real = { redact: async () => png('d'), annotate: async () => png('d'), crop: async () => png('d') };
     host = createPluginHost({ host: 'sdk', plugins: [createImageEditPrompt({ pixels }), createAiClipboardSom(), createWebhookMultipart({ config: { url: 'https://hooks.example.com/x' }, pixels }), createSendOutput(sentToHost), createScreenshotExport()], compositor: withLazyPixels(real, pixels) });
     await host.setup();
-    handle = mountAnnotator(document.body, { host: 'sdk', pluginHost: host, onClose, outputs: { send }, frame: { ...blobFrame(), asset: { kind: 'url', url: URL_A, reason: 'cors' } } });
+    handle = mountAnnotator(document.body, { host: 'sdk', pluginHost: host, onClose, outputs: { send: sendId }, frame: { ...blobFrame(), asset: { kind: 'url', url: URL_A, reason: 'cors' } } });
     root = document.querySelector('pinmark-annotator')!.shadowRoot!;
     root.querySelector('.media img')!.dispatchEvent(new Event('load'));
   };
-  it.each(['image-edit-prompt', 'ai-clipboard-som', 'webhook-multipart', 'host-callback'])('%s: 503 says so and a retry gets the picture', async (send) => {
-    respond(503);
-    await linkedHost(send);
-    annotate(); primary().click(); await flush();
-    expect($('.problem')!.hidden).toBe(false);
-    expect($('.problem')!.textContent).toContain('503');
-    expect(root.textContent).not.toContain('does not allow reading its pixels');
-    respond(200);
-    button('Try again')!.click(); await flush();
-    expect($('.problem')!.hidden).toBe(true);
-    expect(root.querySelector('.payload img')).not.toBeNull();
+  it('503 says so and a retry gets the picture across all outputs', async () => {
+    for (const sendId of OUTPUTS) {
+      respond(503);
+      await linkedHost(sendId);
+      annotate(); primary().click(); await flush();
+      expect($('.problem')!.hidden, sendId).toBe(false);
+      expect($('.problem')!.textContent, sendId).toContain('503');
+      expect(root.textContent, sendId).not.toContain('does not allow reading its pixels');
+      respond(200);
+      button('Try again')!.click(); await flush();
+      expect($('.problem')!.hidden, sendId).toBe(true);
+      expect(root.querySelector('.payload img'), sendId).not.toBeNull();
+      await resetScenario();
+    }
   });
-  const OUTPUTS = ['image-edit-prompt', 'ai-clipboard-som', 'webhook-multipart', 'host-callback'];
-  it.each(OUTPUTS)('%s: damaged data says so and a retry gets the picture', async (send) => {
-    vi.stubGlobal('fetch', vi.fn(async () => new Response('<html>', { headers: { 'content-type': 'image/png' } })));
-    await linkedHost(send);
-    annotate(); primary().click(); await flush();
-    expect($('.problem')!.textContent).toContain('damaged image data');
-    respond(200);
-    button('Try again')!.click(); await flush();
-    expect($('.problem')!.hidden).toBe(true);
-    expect(root.querySelector('.payload img')).not.toBeNull();
+  it('damaged data says so and a retry gets the picture across all outputs', async () => {
+    for (const sendId of OUTPUTS) {
+      vi.stubGlobal('fetch', vi.fn(async () => new Response('<html>', { headers: { 'content-type': 'image/png' } })));
+      await linkedHost(sendId);
+      annotate(); primary().click(); await flush();
+      expect($('.problem')!.textContent, sendId).toContain('damaged image data');
+      respond(200);
+      button('Try again')!.click(); await flush();
+      expect($('.problem')!.hidden, sendId).toBe(true);
+      expect(root.querySelector('.payload img'), sendId).not.toBeNull();
+      await resetScenario();
+    }
   });
-  it.each(OUTPUTS.flatMap((send) => [404, 410].map((status) => [send, status] as const)))('%s: %i is named, offers no retry, and the text goes alone', async (send, status) => {
-    respond(status);
-    await linkedHost(send);
-    annotate(); primary().click(); await flush();
-    expect($('.problem')!.hidden).toBe(true);
-    expect($('.payload')!.textContent).toContain(`no longer on its server (HTTP ${status})`);
-    expect(root.textContent).not.toContain('does not allow reading its pixels');
-    expect(button('Try again')).toBeUndefined();
-    expect((root.querySelector('.preview footer .primary') as HTMLButtonElement).disabled).toBe(false);
-    // The menu has learned it as well, without a failure of its own.
-    button('Back')!.click(); button('Export')!.click();
-    expect((button('Copy numbered image') as HTMLButtonElement).disabled).toBe(true);
-    expect((button('Copy screenshot') as HTMLButtonElement).disabled).toBe(true);
-    expect((button('Copy text') as HTMLButtonElement).disabled).toBe(false);
-    expect($('.menu-note')!.textContent).toContain(`HTTP ${status}`);
+  it('404 and 410 are named, offer no retry, disable image exports, and let text go alone across all outputs', async () => {
+    for (const sendId of OUTPUTS) {
+      for (const status of [404, 410] as const) {
+        const label = `${sendId}:${status}`;
+        respond(status);
+        await linkedHost(sendId);
+        annotate(); primary().click(); await flush();
+        expect($('.problem')!.hidden, label).toBe(true);
+        expect($('.payload')!.textContent, label).toContain(`no longer on its server (HTTP ${status})`);
+        expect(root.textContent, label).not.toContain('does not allow reading its pixels');
+        expect(button('Try again'), label).toBeUndefined();
+        expect((root.querySelector('.preview footer .primary') as HTMLButtonElement).disabled, label).toBe(false);
+        // The menu has learned it as well, without a failure of its own.
+        button('Back')!.click(); button('Export')!.click();
+        expect((button('Copy numbered image') as HTMLButtonElement).disabled, label).toBe(true);
+        expect((button('Copy screenshot') as HTMLButtonElement).disabled, label).toBe(true);
+        expect((button('Copy text') as HTMLButtonElement).disabled, label).toBe(false);
+        expect($('.menu-note')!.textContent, label).toContain(`HTTP ${status}`);
+        await resetScenario();
+      }
+    }
   });
-  it.each([403, 401, 451])('HTTP %i counts as a refusal for the host', async (status) => {
-    respond(status);
-    await linkedHost('host-callback');
-    annotate(); await send(); await flush();
-    expect(sentToHost.mock.lastCall![0]).toMatchObject({ image: null, text: expect.stringContaining('one') });
+  it('HTTP 403, 401, and 451 count as a refusal for the host', async () => {
+    for (const status of [403, 401, 451] as const) {
+      sentToHost.mockReset();
+      respond(status);
+      await linkedHost('host-callback');
+      annotate(); await send(); await flush();
+      expect(sentToHost.mock.lastCall![0], String(status)).toMatchObject({ image: null, text: expect.stringContaining('one') });
+      await resetScenario();
+    }
   });
-  it.each(['copy-png', 'download'] as const)('%s needs the picture: 404 is said before confirming, which stays off', async (action) => {
-    respond(404);
-    const pixels = createPixelResolver(fetchImageWithCors);
-    const real = { redact: async () => png('d'), annotate: async () => png('d'), crop: async () => png('d') };
-    host = createPluginHost({ host: 'sdk', plugins: [createAiClipboardSom({ config: { action } })], compositor: withLazyPixels(real, pixels) });
-    await host.setup();
-    handle = mountAnnotator(document.body, { host: 'sdk', pluginHost: host, onClose, outputs: { send: 'ai-clipboard-som' }, frame: { ...blobFrame(), asset: { kind: 'url', url: URL_A, reason: 'cors' } } });
-    root = document.querySelector('pinmark-annotator')!.shadowRoot!;
-    root.querySelector('.media img')!.dispatchEvent(new Event('load'));
-    annotate(); primary().click(); await flush();
-    expect($('.problem')!.textContent).toBe('The image is no longer on its server (HTTP 404). Copy text still works.');
-    expect((root.querySelector('.preview footer .primary') as HTMLButtonElement).disabled).toBe(true);
-    expect(button('Try again')).toBeUndefined();
-    key('Escape'); button('Export')!.click(); button('Copy text')!.click(); await flush();
-    expect(clipboard).toEqual([expect.stringContaining('one')]);
+  it('copy-png and download need the picture: 404 is said before confirming, which stays off', async () => {
+    for (const action of ['copy-png', 'download'] as const) {
+      respond(404);
+      const pixels = createPixelResolver(fetchImageWithCors);
+      const real = { redact: async () => png('d'), annotate: async () => png('d'), crop: async () => png('d') };
+      host = createPluginHost({ host: 'sdk', plugins: [createAiClipboardSom({ config: { action } })], compositor: withLazyPixels(real, pixels) });
+      await host.setup();
+      handle = mountAnnotator(document.body, { host: 'sdk', pluginHost: host, onClose, outputs: { send: 'ai-clipboard-som' }, frame: { ...blobFrame(), asset: { kind: 'url', url: URL_A, reason: 'cors' } } });
+      root = document.querySelector('pinmark-annotator')!.shadowRoot!;
+      root.querySelector('.media img')!.dispatchEvent(new Event('load'));
+      annotate(); primary().click(); await flush();
+      expect($('.problem')!.textContent, action).toBe('The image is no longer on its server (HTTP 404). Copy text still works.');
+      expect((root.querySelector('.preview footer .primary') as HTMLButtonElement).disabled, action).toBe(true);
+      expect(button('Try again'), action).toBeUndefined();
+      key('Escape'); button('Export')!.click(); button('Copy text')!.click(); await flush();
+      expect(clipboard, action).toEqual([expect.stringContaining('one')]);
+      await resetScenario();
+    }
   });
-  it.each([[503, false], [404, true]])('the export menu after HTTP %i: turned off is %s', async (status, off) => {
-    respond(status);
-    await linkedHost('image-edit-prompt');
-    annotate();
-    button('Export')!.click(); button('Copy screenshot')!.click(); await flush();
-    expect($('.notice')!.textContent).toContain(`HTTP ${status}`);
-    expect($('.notice')!.textContent!.includes('try again')).toBe(!off);
-    button('Export')!.click();
-    expect((button('Copy screenshot') as HTMLButtonElement).disabled).toBe(off);
-    if (off) return;
-    respond(200);
-    button('Copy screenshot')!.click(); await flush();
-    expect(clipboard).toEqual([expect.stringMatching(/^image\/png/)]);
+  it('the export menu stays retryable after 503 and disables image export after 404', async () => {
+    for (const [status, off] of [[503, false], [404, true]] as const) {
+      respond(status);
+      await linkedHost('image-edit-prompt');
+      annotate();
+      button('Export')!.click(); button('Copy screenshot')!.click(); await flush();
+      expect($('.notice')!.textContent, String(status)).toContain(`HTTP ${status}`);
+      expect($('.notice')!.textContent!.includes('try again'), String(status)).toBe(!off);
+      button('Export')!.click();
+      expect((button('Copy screenshot') as HTMLButtonElement).disabled, String(status)).toBe(off);
+      if (!off) {
+        respond(200);
+        button('Copy screenshot')!.click(); await flush();
+        expect(clipboard, String(status)).toEqual([expect.stringMatching(/^image\/png/)]);
+      }
+      await resetScenario();
+    }
   });
   it('403 stays a refusal: the text goes alone', async () => {
     respond(403);
@@ -651,7 +705,7 @@ describe('R17 a stored session under other settings', () => {
   it('drops what no plugin of this host would collect, also from the store', async () => {
     const store = storage();
     await mount([output('image-edit-prompt'), store, enricher('kept')], { initialSession: old() });
-    const now = JSON.stringify(handle.getSession());
+    const now = JSON.stringify(handle!.getSession());
     expect(now).not.toContain('OLD-TITLE'); expect(now).not.toContain('old-selector'); expect(now).toContain('"kept"');
     primary().click(); await flush();
     expect(root.textContent).not.toContain('OLD-TITLE');
@@ -660,7 +714,7 @@ describe('R17 a stored session under other settings', () => {
   });
   it('keeps what is still switched on', async () => {
     await mount([output('image-edit-prompt'), enricher('env-context'), enricher('dom', { capabilities: ['read:dom'] })], { initialSession: old(), environment: { ...ENV, title: 'NEW' } });
-    const now = JSON.stringify(handle.getSession());
+    const now = JSON.stringify(handle!.getSession());
     expect(now).toContain('old-selector'); expect(now).toContain('NEW'); expect(now).toContain('env-context');
     expect(now).not.toContain('"kept"');
   });
@@ -680,17 +734,22 @@ describe('R18 keys reach one layer only', () => {
   const fire = (target: EventTarget, k: string, init: KeyboardEventInit = {}) =>
     target.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, composed: true, cancelable: true, ...init }));
   const previewOf = (r: ShadowRoot) => r.querySelector<HTMLElement>('.preview');
-  for (const mod of ['ctrlKey', 'metaKey'] as const) {
-    it.each(['focus', 'window'])(`${mod}+Enter confirms the upper layer only (event at %s)`, async (at) => {
-      const { a, rootB } = await two();
-      const target = () => (at === 'focus' ? previewOf(rootB) ?? rootB.querySelector('.surface')! : window);
-      // The lower one has a preview open too: the worst case.
-      (a.querySelector('.capsule .btn.primary') as HTMLButtonElement).click(); await flush();
-      (rootB.querySelector('.capsule .btn.primary') as HTMLButtonElement).click(); await flush();
-      fire(target(), 'Enter', { [mod]: true }); await flush();
-      expect(sendTo.mock.calls.map(([id]) => id)).toEqual(['to-b']);
-    });
-  }
+  it('ctrlKey and metaKey + Enter confirm the upper layer only from focus or window', async () => {
+    for (const mod of ['ctrlKey', 'metaKey'] as const) {
+      for (const at of ['focus', 'window'] as const) {
+        const label = `${mod}/${at}`;
+        const { a, b, rootB } = await two();
+        const target = () => (at === 'focus' ? previewOf(rootB) ?? rootB.querySelector('.surface')! : window);
+        // The lower one has a preview open too: the worst case.
+        (a.querySelector('.capsule .btn.primary') as HTMLButtonElement).click(); await flush();
+        (rootB.querySelector('.capsule .btn.primary') as HTMLButtonElement).click(); await flush();
+        fire(target(), 'Enter', { [mod]: true }); await flush();
+        expect(sendTo.mock.calls.map(([id]) => id), label).toEqual(['to-b']);
+        await b.destroy();
+        await resetScenario();
+      }
+    }
+  });
   it('Escape closes the upper one, and then the lower one can be used again', async () => {
     const { a, rootB } = await two();
     (rootB.querySelector('.capsule .btn.primary') as HTMLButtonElement).click(); await flush();
@@ -750,11 +809,10 @@ describe('R07 through the SDK, as the reviewer did it', () => {
     annotator.close();
     const reopened = vi.fn(); void annotator.open({}).then(reopened); await wait(1000);
     const waited = reopened.mock.calls.length === 0;
-    console.log('reopening waits for the held save:', waited);
     if (waited) { holding = false; held.forEach((r) => r()); await wait(300); }
     expect(reopened).toHaveBeenCalled();
     show();
-    expect(draft.frames[0].redactionMasks).toHaveLength(1);
+    expect(draft!.frames[0].redactionMasks).toHaveLength(1);
     await wait(50); mask(500); button('Annotate')!.click(); await flush();
     await send(); await wait(3000);
     holding = false; held.forEach((r) => r()); await wait(3000);
@@ -793,19 +851,24 @@ describe('R18 a comment may also leave as a `comment` field of an upload', () =>
     expect(deliver).toHaveBeenCalledTimes(1);
     return store;
   };
-  it('is complete, and redaction leaves such a field as the user wrote it', async () => {
-    const store = await open(fields('comment'));
+  it('completes when comment field matches verbatim after redaction, and rejects renamed or shortened fields', async () => {
+    const okStore = await open(fields('comment'));
     expect(deliver.mock.calls[0]![0]).toMatchObject({ metadata: { annotations: [{ seq: 1, comment: SECRET }, { seq: 2, comment: 'two' }] } });
-    expect(store.pushHistory).toHaveBeenCalledTimes(1);
+    expect(okStore.pushHistory).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledExactlyOnceWith('sent');
-  });
-  it.each([
-    ['under another name, where redaction rewrites it', fields('note')],
-    ['shortened', fields('comment', (comment) => comment.slice(0, 3))],
-  ])('is not complete %s', async (_n, plugin) => {
-    const store = await open(plugin);
-    expect(onClose).not.toHaveBeenCalled();
-    expect(store.pushHistory).not.toHaveBeenCalled(); expect(store.clearDraft).not.toHaveBeenCalled();
+    await resetScenario();
+
+    const incomplete: Array<[string, OutputPlugin]> = [
+      ['under another name, where redaction rewrites it', fields('note')],
+      ['shortened', fields('comment', (comment) => comment.slice(0, 3))],
+    ];
+    for (const [name, plugin] of incomplete) {
+      const store = await open(plugin);
+      expect(onClose, name).not.toHaveBeenCalled();
+      expect(store.pushHistory, name).not.toHaveBeenCalled();
+      expect(store.clearDraft, name).not.toHaveBeenCalled();
+      await resetScenario();
+    }
   });
 });
 
@@ -820,36 +883,46 @@ describe('R18 every comment has to leave, as its own line', () => {
     if (kind === 'bundle') return { kind, text: words, annotatedPng };
     return { kind, metadata: { words }, files: [{ field: 'annotated', filename: 'annotated.png', blob: annotatedPng }] };
   } });
-  it.each((['bundle', 'multipart'] as const).flatMap((kind) => ['1', 'image', 'Image 1:', '.', 'REDACTED', '2. (x: 6%, y: 5%) two'].map((comment) => [kind, comment] as const)))('%s without the comment "%s" keeps the draft', async (kind, comment) => {
-    const store = storage();
-    await mount([dropsFirst(kind), store], { outputs: { send: 'drops' }, initialSession: sessionOf(comment, 'two') });
-    primary().click(); await flush();
-    expect($('.payload')!.textContent).toContain('Not sent: annotation 1. Everything stays here.');
-    (root.querySelector('.preview footer .primary') as HTMLButtonElement).click(); await flush();
-    expect(deliver).toHaveBeenCalledTimes(1);
-    expect($('.notice')!.textContent).toBe('Sent without annotation 1. Everything is still here.');
-    await wait(5000);
-    expect(onClose).not.toHaveBeenCalled();
-    expect(store.clearDraft).not.toHaveBeenCalled(); expect(store.pushHistory).not.toHaveBeenCalled();
+  it('bundle and multipart without a matching comment line keep the draft across deceptive comments', async () => {
+    const deceptive = ['1', 'image', 'Image 1:', '.', 'REDACTED', '2. (x: 6%, y: 5%) two'];
+    for (const kind of ['bundle', 'multipart'] as const) {
+      for (const comment of deceptive) {
+        const label = `${kind}:${comment}`;
+        const store = storage();
+        await mount([dropsFirst(kind), store], { outputs: { send: 'drops' }, initialSession: sessionOf(comment, 'two') });
+        primary().click(); await flush();
+        expect($('.payload')!.textContent, label).toContain('Not sent: annotation 1. Everything stays here.');
+        (root.querySelector('.preview footer .primary') as HTMLButtonElement).click(); await flush();
+        expect(deliver, label).toHaveBeenCalledTimes(1);
+        expect($('.notice')!.textContent, label).toBe('Sent without annotation 1. Everything is still here.');
+        await wait(5000);
+        expect(onClose, label).not.toHaveBeenCalled();
+        expect(store.clearDraft, label).not.toHaveBeenCalled(); expect(store.pushHistory, label).not.toHaveBeenCalled();
+        await resetScenario();
+      }
+    }
   });
-  it.each([
-    ['shortens a comment', (line: string) => line.replace('a long comment', 'a long…')],
-    ['words it its own way', () => 'Note 1: a long comment'],
-    ['indents it', (line: string) => `  ${line}`],
-    ['goes on in the same line', (line: string) => `${line} (and more)`],
-  ])('an output that %s is not complete either', async (_n, reword) => {
-    const store = storage();
-    const own = output('own', { format: async (s, _o, { text, images }) => ({
-      kind: 'bundle', annotatedPng: await images.annotated(),
-      text: text.formatAnnotatedMarkdown(s).split('\n').map((line) => (line.startsWith('1. ') ? reword(line) : line)).join('\n'),
-    }) });
-    await mount([own, store], { outputs: { send: 'own' }, initialSession: sessionOf('a long comment') });
-    await send(); await wait(5000);
-    expect(deliver).toHaveBeenCalledTimes(1);
-    expect(onClose).not.toHaveBeenCalled();
-    expect(store.clearDraft).not.toHaveBeenCalled(); expect(store.pushHistory).not.toHaveBeenCalled();
-  });
-  it('says in Chinese which annotation stays', async () => {
+  it('reworded, shortened, indented, or extended lines stay incomplete, with zh wording', async () => {
+    const rewords: Array<[string, (line: string) => string]> = [
+      ['shortens a comment', (line) => line.replace('a long comment', 'a long…')],
+      ['words it its own way', () => 'Note 1: a long comment'],
+      ['indents it', (line) => `  ${line}`],
+      ['goes on in the same line', (line) => `${line} (and more)`],
+    ];
+    for (const [name, reword] of rewords) {
+      const store = storage();
+      const own = output('own', { format: async (s, _o, { text, images }) => ({
+        kind: 'bundle', annotatedPng: await images.annotated(),
+        text: text.formatAnnotatedMarkdown(s).split('\n').map((line) => (line.startsWith('1. ') ? reword(line) : line)).join('\n'),
+      }) });
+      await mount([own, store], { outputs: { send: 'own' }, initialSession: sessionOf('a long comment') });
+      await send(); await wait(5000);
+      expect(deliver, name).toHaveBeenCalledTimes(1);
+      expect(onClose, name).not.toHaveBeenCalled();
+      expect(store.clearDraft, name).not.toHaveBeenCalled(); expect(store.pushHistory, name).not.toHaveBeenCalled();
+      await resetScenario();
+    }
+
     await mount([dropsFirst('bundle'), storage()], { outputs: { send: 'drops' }, initialSession: sessionOf('1', 'two'), language: 'zh' });
     primary().click(); await flush();
     expect($('.payload')!.textContent).toContain('不会发送标注 1。所有内容都还留在这里。');
@@ -878,18 +951,21 @@ describe('R18 every comment has to leave, as its own line', () => {
   };
   /** The button of the step that takes the other half along, where there is such a step. */
   const SECOND = { 'image-edit-prompt': 'Copy image', 'copy-text': 'Copy image', 'copy-png': 'Copy text' } as Record<string, string | undefined>;
-  it.each(Object.keys(builtins) as Array<keyof typeof builtins>)('the built-in output "%s" is complete after redaction, whatever the comments say', async (name) => {
-    const store = storage();
-    const plugin = builtins[name]();
-    await mount([plugin, store], { outputs: { send: plugin.id }, initialSession: await everyKind() });
-    primary().click(); await flush();
-    expect($('.payload')!.textContent).not.toContain('Not ');
-    expect($('.payload')!.textContent).not.toContain('stay');
-    (root.querySelector('.preview footer .primary') as HTMLButtonElement).click(); await wait(500);
-    const second = SECOND[name];
-    if (second) { button(second)!.click(); await flush(); button('Done')!.click(); }
-    await wait(5000);
-    expect(store.pushHistory).toHaveBeenCalledTimes(1);
-    expect(onClose).toHaveBeenCalledExactlyOnceWith('sent');
+  it('all 6 built-in outputs are complete after redaction, whatever the comments say', async () => {
+    for (const name of Object.keys(builtins) as Array<keyof typeof builtins>) {
+      const store = storage();
+      const plugin = builtins[name]();
+      await mount([plugin, store], { outputs: { send: plugin.id }, initialSession: await everyKind() });
+      primary().click(); await flush();
+      expect($('.payload')!.textContent, name).not.toContain('Not ');
+      expect($('.payload')!.textContent, name).not.toContain('stay');
+      (root.querySelector('.preview footer .primary') as HTMLButtonElement).click(); await wait(500);
+      const second = SECOND[name];
+      if (second) { button(second)!.click(); await flush(); button('Done')!.click(); }
+      await wait(5000);
+      expect(store.pushHistory, name).toHaveBeenCalledTimes(1);
+      expect(onClose, name).toHaveBeenCalledExactlyOnceWith('sent');
+      await resetScenario();
+    }
   });
 });

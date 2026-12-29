@@ -1,5 +1,5 @@
 import { listAttachments } from './attachments.js';
-import { PluginError } from './errors.js';
+import { assertNever, PluginError } from './errors.js';
 import { fenceUntrusted } from './fence.js';
 import { formatItemLine, formatShape } from './format.js';
 import { arrowBoundsPct } from './geometry.js';
@@ -14,6 +14,7 @@ import type {
   EnvContext,
   FormatOptions,
   MarkdownFormatOptions,
+  SurfaceMeta,
 } from './types.js';
 import { ENV_CONTEXT_PLUGIN_ID, isEnvContext, isPlainObject, parseEnvContext } from './validate.js';
 
@@ -76,9 +77,16 @@ export function formatImageEditPrompt(
 }
 
 function boundsOf(shape: AnnotationShape): { x: number; y: number; w: number; h: number } {
-  if (shape.kind === 'pin') return { ...shape.pointPct, w: 0, h: 0 };
-  if (shape.kind === 'arrow') return arrowBoundsPct(shape);
-  return shape.bboxPct;
+  switch (shape.kind) {
+    case 'pin':
+      return { ...shape.pointPct, w: 0, h: 0 };
+    case 'arrow':
+      return arrowBoundsPct(shape);
+    case 'box':
+      return shape.bboxPct;
+    default:
+      return assertNever(shape);
+  }
 }
 
 function touchesMask(item: AnnotationItem, frame: AnnotationFrame | undefined): boolean {
@@ -90,13 +98,32 @@ function touchesMask(item: AnnotationItem, frame: AnnotationFrame | undefined): 
 
 /** Text under a mask would repeat in words what the mask hides in the picture. */
 function withoutText(dom: DomEnrichment): DomEnrichment {
-  if (dom.status !== 'matched') return dom;
-  return {
-    ...dom,
-    matches: dom.matches.map(
-      ({ textSnippet: _t, textTruncated: _tr, ariaLabel: _a, ...match }) => match,
-    ),
-  };
+  switch (dom.status) {
+    case 'matched':
+      return {
+        ...dom,
+        matches: dom.matches.map(
+          ({ textSnippet: _t, textTruncated: _tr, ariaLabel: _a, ...match }) => match,
+        ),
+      };
+    case 'cross_origin_iframe':
+    case 'detached':
+    case 'unavailable':
+      return dom;
+    default:
+      return assertNever(dom);
+  }
+}
+
+function isSurfaceIncluded(surface: SurfaceMeta, hasEnvironment: boolean): boolean {
+  switch (surface.kind) {
+    case 'viewport':
+      return hasEnvironment;
+    case 'media':
+      return true;
+    default:
+      return assertNever(surface);
+  }
 }
 
 function extrasWithoutEnv(
@@ -136,8 +163,7 @@ function pageDataOf(
     ];
   });
   return {
-    ...(frame &&
-      (hasEnvironment || frame.surface.kind !== 'viewport') && { surface: frame.surface }),
+    ...(frame && isSurfaceIncluded(frame.surface, hasEnvironment) && { surface: frame.surface }),
     ...(annotations.length > 0 && { annotations }),
   };
 }
@@ -362,7 +388,7 @@ export function formatSessionJson(
   });
 
   const surface =
-    frame && (env !== undefined || frame.surface.kind !== 'viewport')
+    frame && isSurfaceIncluded(frame.surface, env !== undefined)
       ? redactField(frame.surface)
       : undefined;
   const environment = env ? redactData(parseEnvContext(env), rules) : undefined;

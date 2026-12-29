@@ -231,6 +231,7 @@ describe('captureSnapdomViewport', () => {
       configurable: true,
     });
 
+    const spyProtoGetContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext');
     const threeCanvas = document.querySelector<HTMLCanvasElement>('#three')!;
     const unpreservedCanvas = document.querySelector<HTMLCanvasElement>('#unpreserved-gl')!;
     const plain2dCanvas = document.querySelector<HTMLCanvasElement>('#plain-2d')!;
@@ -252,6 +253,7 @@ describe('captureSnapdomViewport', () => {
     });
 
     // Zero calls to host canvas getContext -> never allocates WebGL or locks 2D contexts.
+    expect(spyProtoGetContext).not.toHaveBeenCalled();
     expect(spyThree).not.toHaveBeenCalled();
     expect(spyUnpreserved).not.toHaveBeenCalled();
     expect(spyPlain).not.toHaveBeenCalled();

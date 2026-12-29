@@ -7,7 +7,6 @@ import {
   createDomHybridEnricher,
   createPlugins,
   createSnapdomCapture,
-  pageScreenshotSnapdomMeta,
 } from './index.js';
 
 class FakeSnapshotCanvas {
@@ -140,16 +139,7 @@ const readySnapdom = (): SnapdomFn =>
   }));
 
 describe('page-screenshot-snapdom', () => {
-  it('matches catalog metadata and filters page targets by engine', () => {
-    expect(pageScreenshotSnapdomMeta).toMatchObject({
-      id: 'page-screenshot-snapdom',
-      kind: 'capture',
-      supports: ['sdk'],
-      capabilities: ['read:dom', 'read:clean-image'],
-      defaultEnabled: false,
-      status: 'ready',
-    });
-
+  it('filters page targets by engine', () => {
     const plugin = createSnapdomCapture({ snapdom: readySnapdom() });
     expect(plugin.canCapture(document)).toBe(true);
     expect(plugin.canCapture({ kind: 'page' })).toBe(true);

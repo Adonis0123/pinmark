@@ -2,7 +2,7 @@ import type { OutputPayload } from '@ua/core';
 import { addItem, setEnvironment } from '@ua/core';
 import { describe, expect, it, vi } from 'vitest';
 import { blobAsset, ENV, fakeClipboard, hostWith, mediaSession, pinned } from '../test/helpers.js';
-import { createJsonExport, jsonExportMeta } from './index.js';
+import { createJsonExport } from './index.js';
 
 const ID = 'json-export';
 const NOW = () => new Date(2026, 11, 24, 9, 5, 7).getTime();
@@ -11,19 +11,6 @@ const EXPECTED_NAME = 'pinmark-annotations-20261224T090507.json';
 type JsonPayload = Extract<OutputPayload, { kind: 'json' }>;
 
 describe('json-export', () => {
-  it('matches catalog metadata and bilingual labels', () => {
-    expect(jsonExportMeta).toMatchObject({
-      id: ID,
-      kind: 'output',
-      label: '结构化 JSON',
-      labels: { en: 'Structured JSON', zh: '结构化 JSON' },
-      supports: ['sdk', 'extension'],
-      capabilities: [],
-      defaultEnabled: true,
-      status: 'ready',
-    });
-  });
-
   it('formats redacted structured JSON, preserves user comments, and includes arrow dom/toDom', async () => {
     const clipboard = fakeClipboard();
     const host = await hostWith([createJsonExport({ clipboard, now: NOW })]);

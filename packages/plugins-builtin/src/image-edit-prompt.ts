@@ -2,8 +2,7 @@ import { ImageUnreadableError } from '@ua/browser';
 import type { OutputPlugin } from '@ua/core';
 import { createBrowserClipboard, fetchImageWithCors, saveWithAnchor } from './browser-io.js';
 import { EMPTY_SCHEMA } from './config-schema.js';
-import type { PluginMeta } from './meta.js';
-import { named, pluginBase } from './meta.js';
+import { definePluginMeta, named, pluginBase } from './meta.js';
 import {
   assertDrawn,
   carrying,
@@ -16,7 +15,7 @@ import {
 import { createPixelResolver } from './pixels.js';
 import type { ClipboardPort, PixelResolver, SaveFile } from './ports.js';
 
-export const imageEditPromptMeta = {
+export const imageEditPromptMeta = definePluginMeta({
   id: 'image-edit-prompt',
   kind: 'output',
   ...named(
@@ -31,12 +30,12 @@ export const imageEditPromptMeta = {
   defaultEnabled: true,
   status: 'ready',
   configSchema: EMPTY_SCHEMA,
-} satisfies PluginMeta;
+});
 
 /** The payload also carries the original image, for the host to show, attach or upload. */
 export function createImageEditPrompt(
   options: { clipboard?: ClipboardPort; pixels?: PixelResolver; saveFile?: SaveFile } = {},
-): OutputPlugin {
+): OutputPlugin & { readonly id: 'image-edit-prompt' } {
   const clipboard = options.clipboard ?? createBrowserClipboard();
   const pixels = options.pixels ?? createPixelResolver(fetchImageWithCors);
   const saveFile = options.saveFile ?? saveWithAnchor;

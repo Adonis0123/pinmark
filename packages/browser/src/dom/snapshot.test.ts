@@ -3,6 +3,7 @@ import { assertBBoxPct } from '@ua/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { $, attachShadow, installLayout, render, setWindow } from '../../test/dom-fixture.js';
 import { prepareDomSnapshot, recheckSnapshot } from './snapshot.js';
+import { isTransparent } from './style.js';
 import { measureViewport } from './viewport.js';
 
 beforeEach(installLayout);
@@ -54,26 +55,18 @@ describe('prepareDomSnapshot', () => {
     expect(tags()).toEqual(['html', 'body']);
   });
 
-  it('records what is seen but cannot be clicked, with its place in the paint order', () => {
+  it('records paint order for non-clickable overlays and overlapping unrelated nodes', () => {
     render(`<button data-rect="0,0,100,50">Under</button>
       <div data-rect="0,0,100,50" style="pointer-events:none">Over</div>`);
-    const { nodes } = prepareDomSnapshot();
-    expect(nodes.at(-1)).toMatchObject({ tag: 'div', details: { text: 'Over', over: [2] } });
+    expect(prepareDomSnapshot().nodes.at(-1)).toMatchObject({
+      tag: 'div',
+      details: { text: 'Over', over: [2] },
+    });
     expect(document.adoptedStyleSheets).toEqual([]);
-  });
 
-  it('keeps invisible ancestors as path steps only', () => {
-    render('<div><b data-rect="0,0,10,10">x</b></div>');
-    const { nodes } = prepareDomSnapshot();
-    expect(nodes[2]).toEqual({ parentIndex: 1, tag: 'div', nth: 1 });
-    expect(nodes[3]).toMatchObject({ parentIndex: 2, tag: 'b' });
-  });
-
-  it('records which unrelated nodes lie below, seen from either centre', () => {
     render(`<p data-rect="0,0,400,100"></p><div data-rect="0,0,100,100"><b data-rect="0,0,100,100"></b></div>
       <i data-rect="150,0,100,100"></i>`);
-    const { nodes } = prepareDomSnapshot();
-    expect(nodes.map((n) => [n.tag, n.details?.over])).toEqual([
+    expect(prepareDomSnapshot().nodes.map((n) => [n.tag, n.details?.over])).toEqual([
       ['html', undefined],
       ['body', undefined],
       ['p', undefined],
@@ -83,7 +76,12 @@ describe('prepareDomSnapshot', () => {
     ]);
   });
 
-  it('starts at a given element but keeps the full path', () => {
+  it('keeps invisible ancestors as path steps and preserves full path from a subtree root', () => {
+    render('<div><b data-rect="0,0,10,10">x</b></div>');
+    const nested = prepareDomSnapshot().nodes;
+    expect(nested[2]).toEqual({ parentIndex: 1, tag: 'div', nth: 1 });
+    expect(nested[3]).toMatchObject({ parentIndex: 2, tag: 'b' });
+
     render('<div data-rect="0,0,9,9"></div><div data-rect="0,0,9,9"><b data-rect="0,0,9,9"></b></div>');
     const { nodes } = prepareDomSnapshot($('div:nth-of-type(2)'));
     expect(nodes.map((n) => [n.tag, n.nth, n.details !== undefined])).toEqual([
@@ -94,26 +92,28 @@ describe('prepareDomSnapshot', () => {
     ]);
   });
 
-  it.each([
-    [0, 0],
-    [3, 3],
-    [12, 12],
-    [13, 12],
-  ])('with a budget of %d records %d nodes', (maxNodes, expected) => {
+  it('enforces node budgets and truncates on huge pages of hidden elements', () => {
     render('<p data-rect="0,0,10,10"></p>'.repeat(10));
-    const snapshot = prepareDomSnapshot(document, { maxNodes });
-    expect(snapshot.nodes).toHaveLength(expected);
-    expect(snapshot.truncated).toBe(maxNodes < 12);
-  });
+    for (const [maxNodes, expected] of [
+      [0, 0],
+      [3, 3],
+      [12, 12],
+      [13, 12],
+    ] as const) {
+      const snapshot = prepareDomSnapshot(document, { maxNodes });
+      expect(snapshot.nodes, `maxNodes=${maxNodes}`).toHaveLength(expected);
+      expect(snapshot.truncated, `maxNodes=${maxNodes}`).toBe(maxNodes < 12);
+    }
 
-  it('gives up on a huge page of hidden elements', () => {
     render('<p></p>'.repeat(100));
     expect(prepareDomSnapshot(document, { maxNodes: 5 }).truncated).toBe(true);
   });
 
-  it.each([-1, Number.NaN])('rejects the budget %s', (maxNodes) => {
+  it('rejects negative and NaN node budgets', () => {
     render('');
-    expect(() => prepareDomSnapshot(document, { maxNodes })).toThrow(RangeError);
+    for (const maxNodes of [-1, Number.NaN]) {
+      expect(() => prepareDomSnapshot(document, { maxNodes }), String(maxNodes)).toThrow(RangeError);
+    }
   });
 });
 
@@ -127,40 +127,46 @@ describe('sensitive areas', () => {
   const AT = 'data-rect="100,50,200,100"';
   const found = [{ x: 10, y: 10, w: 20, h: 20 }];
 
-  it.each([
-    `<input type="password" ${AT}>`,
-    `<input type="PASSWORD" ${AT}>`,
-    `<input type="text" autocomplete="current-password" ${AT}>`,
-    `<input autocomplete="cc-number" ${AT}>`,
-    `<input autocomplete="section-pay billing CC-CSC" ${AT}>`,
-    `<select autocomplete="cc-exp-month" ${AT}></select>`,
-    `<input name="cardnumber" ${AT}>`,
-    `<input type="tel" id="payment-cardNumber" ${AT}>`,
-    `<input type="text" name="checkout[credit_card_number]" ${AT}>`,
-    `<input id="CC-Number" ${AT}>`,
-    `<input name="ccnum" ${AT}>`,
-    `<input name="CVV2" ${AT}>`,
-    `<input id="card_cvc" ${AT}>`,
-    `<input inputmode="numeric" maxlength="19" ${AT}>`,
-    `<div data-private ${AT}>x</div>`,
-    `<iframe src="https://other.test/" ${AT}></iframe>`,
-  ])('finds %s', (html) => {
-    expect(rects(html)).toEqual(found);
+  it('finds all sensitive form-field, private-marker, and cross-origin iframe variants', () => {
+    const cases = [
+      `<input type="password" ${AT}>`,
+      `<input type="PASSWORD" ${AT}>`,
+      `<input type="text" autocomplete="current-password" ${AT}>`,
+      `<input autocomplete="cc-number" ${AT}>`,
+      `<input autocomplete="section-pay billing CC-CSC" ${AT}>`,
+      `<select autocomplete="cc-exp-month" ${AT}></select>`,
+      `<input name="cardnumber" ${AT}>`,
+      `<input type="tel" id="payment-cardNumber" ${AT}>`,
+      `<input type="text" name="checkout[credit_card_number]" ${AT}>`,
+      `<input id="CC-Number" ${AT}>`,
+      `<input name="ccnum" ${AT}>`,
+      `<input name="CVV2" ${AT}>`,
+      `<input id="card_cvc" ${AT}>`,
+      `<input inputmode="numeric" maxlength="19" ${AT}>`,
+      `<div data-private ${AT}>x</div>`,
+      `<iframe src="https://other.test/" ${AT}></iframe>`,
+    ];
+    for (const html of cases) {
+      expect(rects(html), html).toEqual(found);
+    }
   });
 
-  it.each([
-    `<input type="text" autocomplete="email" ${AT}>`,
-    `<input type="password" ${AT} style="display:none">`,
-    `<input name="discard-number" ${AT}>`,
-    `<input id="card-title" ${AT}>`,
-    `<input type="checkbox" name="cvc" ${AT}>`,
-    `<div id="cardnumber" ${AT}></div>`,
-    `<input inputmode="numeric" maxlength="6" ${AT}>`,
-    `<input maxlength="16" ${AT}>`,
-    '<input type="password" data-rect="100,600,200,100">',
-    '<input type="password">',
-  ])('ignores %s', (html) => {
-    expect(rects(html)).toEqual([]);
+  it('ignores non-sensitive, hidden, off-viewport, and unboxed elements', () => {
+    const cases = [
+      `<input type="text" autocomplete="email" ${AT}>`,
+      `<input type="password" ${AT} style="display:none">`,
+      `<input name="discard-number" ${AT}>`,
+      `<input id="card-title" ${AT}>`,
+      `<input type="checkbox" name="cvc" ${AT}>`,
+      `<div id="cardnumber" ${AT}></div>`,
+      `<input inputmode="numeric" maxlength="6" ${AT}>`,
+      `<input maxlength="16" ${AT}>`,
+      '<input type="password" data-rect="100,600,200,100">',
+      '<input type="password">',
+    ];
+    for (const html of cases) {
+      expect(rects(html), html).toEqual([]);
+    }
   });
 
   it('cuts at the viewport edges', () => {
@@ -222,26 +228,30 @@ describe('areas that cannot be inspected', () => {
     return prepareDomSnapshot().uninspectableRects;
   };
 
-  it('reports a closed shadow root with a password field inside', () => {
+  it('reports closed shadow roots and hosts whose own children are not shown', () => {
     render(`<x-login ${AT}></x-login>`);
     $('x-login').attachShadow({ mode: 'closed' }).innerHTML = '<input type="password">';
     expect(areas()).toEqual(found);
     expect(prepareDomSnapshot().sensitiveRects).toEqual([]);
-  });
 
-  it('reports a host whose own children are not shown', () => {
+    vi.restoreAllMocks();
+    installLayout();
     render(`<x-login ${AT}><b>fallback</b></x-login>`);
     expect(areas()).toEqual(found);
   });
 
-  it('says nothing about custom elements that can be read', () => {
+  it('ignores readable custom elements and keeps uninspectable areas across recheck', () => {
     render(`<x-a ${AT}><b ${AT}>x</b></x-a><x-b ${AT}>text</x-b><x-c></x-c><x-d ${AT}></x-d>
-      <x-e ${AT} style="display:none"></x-e><div ${AT}></div>`);
+      <x-e ${AT} style="display:none"></x-e><x-zero-w data-rect="100,50,0,100"></x-zero-w>
+      <x-zero-h data-rect="100,50,200,0"></x-zero-h><div ${AT}></div><div id="closed-div" ${AT}></div>`);
     attachShadow($('x-d'), '<p>open</p>');
+    $('x-zero-w').attachShadow({ mode: 'closed' }).innerHTML = '<input type="password">';
+    $('x-zero-h').attachShadow({ mode: 'closed' }).innerHTML = '<input type="password">';
+    $('#closed-div').attachShadow({ mode: 'closed' }).innerHTML = '<input type="password">';
     expect(areas()).toEqual([]);
-  });
 
-  it('keeps the areas from before and after the screenshot', () => {
+    vi.restoreAllMocks();
+    installLayout();
     render(`<x-login ${AT}></x-login>`);
     const snapshot = prepareDomSnapshot();
     $('x-login').setAttribute('data-rect', '100,250,200,100');
@@ -251,37 +261,38 @@ describe('areas that cannot be inspected', () => {
 });
 
 describe('recheckSnapshot', () => {
-  beforeEach(() => render('<p data-rect="0,0,10,10">x</p><p data-rect="0,20,10,10">y</p>'));
+  const PAGE = '<p data-rect="0,0,10,10">x</p><p data-rect="0,20,10,10">y</p>';
+  beforeEach(() => render(PAGE));
 
-  it('leaves an unchanged page alone', () => {
+  it('leaves an unchanged page alone and tolerates sub-pixel movement', () => {
     const snapshot = prepareDomSnapshot();
     expect(recheckSnapshot(snapshot)).toEqual(snapshot);
-  });
 
-  it.each([
-    ['scrolling', () => setWindow({ scrollY: 30 })],
-    ['resizing', () => setWindow({ innerWidth: 900 })],
-    ['a moved element', () => $('p').setAttribute('data-rect', '0,5,10,10')],
-    ['a removed element', () => $('p:last-child').remove()],
-  ])('notices %s and does not change its input', (_name, change) => {
-    const snapshot = prepareDomSnapshot();
-    change();
-    expect(recheckSnapshot(snapshot).stale).toBe(true);
-    expect(snapshot.stale).toBe(false);
-  });
-
-  it('tolerates less than a pixel', () => {
-    const snapshot = prepareDomSnapshot();
     $('p').setAttribute('data-rect', '0.4,0,10,10');
     expect(recheckSnapshot(snapshot).stale).toBe(false);
   });
 
-  it('stays stale once stale', () => {
-    const snapshot = { ...prepareDomSnapshot(), stale: true };
-    expect(recheckSnapshot(snapshot).stale).toBe(true);
+  it('notices scrolling, resizing, moved, or removed elements without mutating its input', () => {
+    const changes: Array<[string, () => void]> = [
+      ['scrolling', () => setWindow({ scrollY: 30 })],
+      ['resizing', () => setWindow({ innerWidth: 900 })],
+      ['a moved element', () => $('p').setAttribute('data-rect', '0,5,10,10')],
+      ['a removed element', () => $('p:last-child').remove()],
+    ];
+    for (const [label, change] of changes) {
+      installLayout();
+      render(PAGE);
+      const snapshot = prepareDomSnapshot();
+      change();
+      expect(recheckSnapshot(snapshot).stale, label).toBe(true);
+      expect(snapshot.stale, label).toBe(false);
+    }
   });
 
-  it('covers a password field at its old and its new position', () => {
+  it('stays stale once stale and covers a moved password field at both positions', () => {
+    const staleSnapshot = { ...prepareDomSnapshot(), stale: true };
+    expect(recheckSnapshot(staleSnapshot).stale).toBe(true);
+
     render('<input type="password" data-rect="0,0,100,50">');
     const snapshot = prepareDomSnapshot();
     $('input').setAttribute('data-rect', '0,250,100,50');
@@ -300,6 +311,8 @@ describe('measureViewport', () => {
     client = [1000, 500],
     inner = { innerWidth: 1000, innerHeight: 500 },
   ) => {
+    vi.restoreAllMocks();
+    installLayout();
     render('');
     setWindow(inner);
     const create = document.createElement.bind(document);
@@ -315,13 +328,11 @@ describe('measureViewport', () => {
     return measureViewport();
   };
 
-  it('keeps the fraction and removes its probe', () => {
+  it('keeps fractional size, removes its probe, and falls back to window size when probe is off', () => {
     const before = document.documentElement.children.length;
     expect(measureWith('0,0,1000.36,500.64')).toEqual({ w: 1000.36, h: 500.64 });
     expect(document.documentElement.children).toHaveLength(before);
-  });
 
-  it('falls back to the window size when the probe is off', () => {
     expect(measureWith('0,0,985,250')).toEqual({ w: 1000, h: 500 });
   });
 
@@ -329,18 +340,42 @@ describe('measureViewport', () => {
   const at110 = (rect: string, content: string, client: number[]) =>
     measureWith(rect, content, client, { innerWidth: 1309, innerHeight: 783 });
 
-  it.each([
-    ['a styled scrollbar of 15 CSS px', '0,0,1294.09,783.636', '0,0,1279.09,783.636', 1294],
-    ['a native one, which zoom does not scale', '0,0,1295.454,783.636', '0,0,1281.818,783.636', 1295],
-    ['a page bar unlike the one of the probe', '0,0,1294.09,783.636', '0,0,1294.09,783.636', 1294],
-  ])('adds the scrollbar that viewport units leave out: %s', (_name, rect, content, client) => {
-    const { w, h } = at110(rect, content, [client, 783]);
-    expect(w).toBeCloseTo(1309.09, 2);
-    expect(h).toBe(783.636);
-  });
+  it('adds missing scrollbar gutters and keeps measurements that already contain the scrollbar', () => {
+    const scrollbarCases = [
+      ['styled scrollbar of 15 CSS px', '0,0,1294.09,783.636', '0,0,1279.09,783.636', 1294],
+      ['native scrollbar unscaled by zoom', '0,0,1295.454,783.636', '0,0,1281.818,783.636', 1295],
+      ['page bar unlike probe', '0,0,1294.09,783.636', '0,0,1294.09,783.636', 1294],
+    ] as const;
+    for (const [label, rect, content, client] of scrollbarCases) {
+      const { w, h } = at110(rect, content, [client, 783]);
+      expect(w, label).toBeCloseTo(1309.09, 2);
+      expect(h, label).toBe(783.636);
+    }
 
-  it('keeps a measurement that contains the scrollbar', () => {
     const size = at110('0,0,1309.09,783.636', '0,0,1294.09,783.636', [1294, 783]);
     expect(size).toEqual({ w: 1309.09, h: 783.636 });
+  });
+});
+
+describe('isTransparent', () => {
+  it('identifies transparent and zero-alpha CSS colors across notations', () => {
+    for (const color of [
+      'transparent',
+      'rgba(0, 0, 0, 0)',
+      'color(srgb 1 0 0 / 0)',
+      'oklch(0.5 0.1 20 / 0)',
+      'rgb(0 0 0 / 0%)',
+    ]) {
+      expect(isTransparent(color), color).toBe(true);
+    }
+    for (const color of [
+      '',
+      'rgb(0, 0, 0)',
+      'rgba(0, 0, 0, 0.5)',
+      'oklch(0 0 0)',
+      'oklch(0 0 0 / 0.1)',
+    ]) {
+      expect(isTransparent(color), JSON.stringify(color)).toBe(false);
+    }
   });
 });

@@ -171,7 +171,7 @@ describe('captureDisplayMediaViewport', () => {
     expect(setCaptureHandleConfig.mock.calls[1]![0].handle).toBe('');
   });
 
-  it('rejects wrong-tab capture with bilingual wordings, stops tracks, and skips overlay hiding', async () => {
+  it('rejects wrong-tab capture and unavailable getDisplayMedia with bilingual wordings', async () => {
     const setCaptureHandleConfig = vi.fn();
     Object.defineProperty(window.navigator, 'mediaDevices', {
       value: { setCaptureHandleConfig },
@@ -198,6 +198,18 @@ describe('captureDisplayMediaViewport', () => {
     expect(stop).toHaveBeenCalledOnce();
     expect(hideOverlay).not.toHaveBeenCalled();
     expect(setCaptureHandleConfig).toHaveBeenCalledTimes(2);
+
+    Object.defineProperty(window.navigator, 'mediaDevices', {
+      value: undefined,
+      configurable: true,
+    });
+    await expect(captureDisplayMediaViewport({ document })).rejects.toMatchObject({
+      code: 'CAPTURE_UNSUPPORTED',
+      wordings: {
+        en: expect.stringContaining('not supported'),
+        zh: expect.stringContaining('不支持'),
+      },
+    });
   });
 
   it('crops the scrollbar gutter when video matches outer viewport, without double-cropping inner video', async () => {
@@ -285,20 +297,6 @@ describe('captureDisplayMediaViewport', () => {
     expect(drifted.snapshot.stale).toBe(true);
     expect(drifted.warnings).toHaveLength(1);
     expect(driftStream.stop).toHaveBeenCalledOnce();
-  });
-
-  it('throws a bilingual error when getDisplayMedia is unavailable', async () => {
-    Object.defineProperty(window.navigator, 'mediaDevices', {
-      value: undefined,
-      configurable: true,
-    });
-    await expect(captureDisplayMediaViewport({ document })).rejects.toMatchObject({
-      code: 'CAPTURE_UNSUPPORTED',
-      wordings: {
-        en: expect.stringContaining('not supported'),
-        zh: expect.stringContaining('不支持'),
-      },
-    });
   });
 
   it('stops all tracks if getDisplayMedia resolves after the signal aborts', async () => {
