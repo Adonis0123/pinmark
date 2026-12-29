@@ -5,7 +5,7 @@ import type {
   OutputPayload,
   OutputPlugin,
 } from '@ua/core';
-import { UNTRUSTED_NOTICE } from '@ua/core';
+import { arrowBoundsPct, UNTRUSTED_NOTICE } from '@ua/core';
 import { fetchImageWithCors } from './browser-io.js';
 import type { PluginConfig } from './config-schema.js';
 import { parseConfig } from './config-schema.js';
@@ -80,10 +80,14 @@ function around(center: number, size: number): { start: number; size: number } {
   return { start: Math.min(Math.max(center - size / 2, 0), 100 - size), size };
 }
 
-/** Boxes keep their area; thin ones are widened because an empty crop cannot be drawn. */
+/** Boxes and arrows keep their area; thin ones are widened because an empty crop cannot be drawn. */
 export function cropRegion(shape: AnnotationShape): BBoxPct {
   const { x, y, w, h } =
-    shape.kind === 'pin' ? { ...shape.pointPct, w: 0, h: 0 } : shape.bboxPct;
+    shape.kind === 'pin'
+      ? { ...shape.pointPct, w: 0, h: 0 }
+      : shape.kind === 'arrow'
+        ? arrowBoundsPct(shape)
+        : shape.bboxPct;
   const least = shape.kind === 'pin' ? PIN_CROP : MIN_CROP;
   const across = w >= least ? { start: x, size: w } : around(x + w / 2, least);
   const down = h >= least ? { start: y, size: h } : around(y + h / 2, least);

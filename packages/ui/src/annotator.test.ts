@@ -12,7 +12,7 @@ import type {
 import { createPluginHost } from '@ua/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AnnotatorHandle, MountAnnotatorOptions } from './index.js';
-import { mountAnnotator } from './index.js';
+import { mountAnnotator, mountAnnotatorStatus } from './index.js';
 
 // 1024 x 768 viewport, 800 x 600 image: the image fills the stage height and leaves empty
 // strips left and right.
@@ -1015,5 +1015,577 @@ describe('black areas', () => {
     expect(handle!.getSession().items).toEqual([]);
     byLabel(root, 'Remove black area 1').click();
     expect(handle!.getSession().frames[0]!.redactionMasks).toEqual([]);
+  });
+
+  it('counts manual redaction masks beyond initial auto-detected masks as dirty on confirmClose', async () => {
+    const onClose = vi.fn();
+    const autoMask = { x: 0, y: 0, w: 10, h: 10 };
+    const root = await mount(
+      { confirmClose: true, onClose, frame: makeFrame({ redactionMasks: [autoMask] }) },
+      [storage()],
+    );
+
+    // Closing immediately with only the initial auto-detected mask does not ask.
+    byLabel(root, 'Close annotator').click();
+    await flush();
+    expect(onClose).toHaveBeenCalledExactlyOnceWith('dismissed');
+
+    // Mount again with the same auto-detected mask, then draw a manual mask.
+    onClose.mockReset();
+    const root2 = await mount(
+      { confirmClose: true, onClose, frame: makeFrame({ redactionMasks: [autoMask] }) },
+      [storage()],
+    );
+    byLabel(root2, 'Black out an area').click();
+    press(root2, at(20, 20), at(40, 40));
+    expect(handle!.getSession().frames[0]!.redactionMasks).toHaveLength(2);
+
+    byLabel(root2, 'Close annotator').click();
+    await flush();
+    expect(onClose).not.toHaveBeenCalled();
+    expect($(root2, '.hint')!.textContent).toBe('Close and lose your annotations?');
+    expect(root2.activeElement).toBe(byText(root2, 'Keep'));
+
+    // Clicking Keep restores focus to the canvas surface.
+    byText(root2, 'Keep').click();
+    expect(root2.activeElement).toBe($(root2, '.surface'));
+
+    // Removing the manual mask returns to clean state and closes without asking.
+    byLabel(root2, 'Remove black area 2').click();
+    byLabel(root2, 'Close annotator').click();
+    await flush();
+    expect(onClose).toHaveBeenCalledExactlyOnceWith('dismissed');
+  });
+});
+
+describe('P0.4 Escape repeat guard, deep shadow returnFocusTo & theme', () => {
+  it('ignores repeated top-level Escape keydowns so holding Esc never cascades', async () => {
+    const onClose = vi.fn();
+    const root = await mount({ onClose }, [storage()]);
+    byLabel(root, 'Export').click();
+    expect($(root, '.menu')).not.toBeNull();
+
+    // Held Escape (repeat: true) is swallowed without closing the menu or the annotator.
+    const held = key(window, 'Escape', { repeat: true });
+    expect(held.defaultPrevented).toBe(true);
+    expect($(root, '.menu')).not.toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Non-repeat Escape closes the menu only; another held Escape does not close the layer.
+    key(window, 'Escape', { repeat: false });
+    expect($(root, '.menu')).toBeNull();
+    key(window, 'Escape', { repeat: true });
+    await flush();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('guards mountAnnotatorStatus Escape against event.repeat and applies theme', () => {
+    const onCancel = vi.fn();
+    const status = mountAnnotatorStatus(document.body, {
+      theme: 'dark',
+      language: 'en',
+      onCancel,
+      onRetry: vi.fn(),
+    });
+    const hostEl = document.querySelector<HTMLElement>('pinmark-annotator')!;
+    expect(hostEl.dataset.theme).toBe('dark');
+    key(window, 'Escape', { repeat: true });
+    expect(onCancel).not.toHaveBeenCalled();
+    key(window, 'Escape', { repeat: false });
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    status.destroy();
+  });
+
+  it('captures deepActiveElement inside an open shadow host and restores focus on close', async () => {
+    const outer = document.createElement('div');
+    const outerShadow = outer.attachShadow({ mode: 'open' });
+    const trigger = document.createElement('button');
+    outerShadow.append(trigger);
+    document.body.append(outer);
+    trigger.focus();
+
+    const root = await mount({}, [storage()]);
+    expect(root.activeElement).toBe($(root, '.surface'));
+    byLabel(root, 'Close annotator').click();
+    await flush();
+    expect(outerShadow.activeElement).toBe(trigger);
+  });
+
+  it('applies initial dark theme and supports runtime handle.setTheme()', async () => {
+    await mount({ theme: 'dark' });
+    const hostEl = document.querySelector<HTMLElement>('pinmark-annotator')!;
+    expect(hostEl.dataset.theme).toBe('dark');
+    expect(handle!.setTheme('light')).toBe('light');
+    expect(hostEl.dataset.theme).toBe('light');
+    expect(handle!.setTheme('dark')).toBe('dark');
+    expect(hostEl.dataset.theme).toBe('dark');
+  });
+});
+
+describe('arrows, direct manipulation & coalesced keyboard nudges', () => {
+  it('draws an arrow in arrow tool mode, flips/bends it, re-enriches and undoes', async () => {
+    const enrichItem = vi.fn(async () => ({ extras: { spy: { seen: true } } }));
+    const root = await mount({}, [
+      { id: 'spy', kind: 'enricher', supports: ['sdk'], enrichItem },
+    ]);
+
+    byLabel(root, 'Arrow').click();
+    expect(byLabel(root, 'Arrow').getAttribute('aria-pressed')).toBe('true');
+    expect($(root, '.hint')!.textContent).toBe('Drag to draw an arrow');
+
+    press(root, at(20, 30), at(70, 60));
+    key(type(root, 'Move here'), 'Enter');
+    const [item] = handle!.getSession().items;
+    expect(item!.shape).toEqual({
+      kind: 'arrow',
+      fromPct: { x: expect.closeTo(20, 5), y: expect.closeTo(30, 5) },
+      toPct: { x: expect.closeTo(70, 5), y: expect.closeTo(60, 5) },
+    });
+    expect(root.querySelectorAll('.arrow-group:not(.arrow-preview)')).toHaveLength(1);
+    expect(enrichItem).toHaveBeenCalledTimes(1);
+
+    // Select arrow to reveal flip button, click flip -> updates shape & triggers re-enrichment.
+    $(root, '.pin')!.click();
+    const flipBtn = $<HTMLButtonElement>(root, '.arrow-flip')!;
+    expect(flipBtn.hidden).toBe(false);
+    flipBtn.click();
+    const flipped = handle!.getSession().items[0]!.shape;
+    expect(flipped).toEqual({
+      kind: 'arrow',
+      fromPct: { x: expect.closeTo(70, 5), y: expect.closeTo(60, 5) },
+      toPct: { x: expect.closeTo(20, 5), y: expect.closeTo(30, 5) },
+    });
+    expect(enrichItem).toHaveBeenCalledTimes(2);
+
+    // Close editor and undo flip.
+    key(field(root)!, 'Escape');
+    key($(root, '.pin')!, 'z', { metaKey: true });
+    expect(handle!.getSession().items[0]!.shape).toEqual({
+      kind: 'arrow',
+      fromPct: { x: expect.closeTo(20, 5), y: expect.closeTo(30, 5) },
+      toPct: { x: expect.closeTo(70, 5), y: expect.closeTo(60, 5) },
+    });
+  });
+
+  it('coalesces rapid keyboard arrow nudges within 600ms into one undo step', async () => {
+    vi.useFakeTimers();
+    const root = await mount();
+    annotate(root, 'nudge me', 50, 50);
+    const pin = $<HTMLButtonElement>(root, '.pin')!;
+    pin.focus();
+
+    // Rapid burst of 3 nudges within 600ms: +0.5% x, +0.5% x, +5% y (Shift).
+    key(pin, 'ArrowRight');
+    vi.advanceTimersByTime(100);
+    key(pin, 'ArrowRight');
+    vi.advanceTimersByTime(100);
+    key(pin, 'ArrowDown', { shiftKey: true });
+
+    expect(handle!.getSession().items[0]!.shape).toEqual({
+      kind: 'pin',
+      pointPct: { x: expect.closeTo(51, 5), y: expect.closeTo(55, 5) },
+    });
+
+    // Wait > 600ms, then nudge left once -> separate undo step.
+    vi.advanceTimersByTime(700);
+    key(pin, 'ArrowLeft');
+    expect(handle!.getSession().items[0]!.shape).toEqual({
+      kind: 'pin',
+      pointPct: { x: expect.closeTo(50.5, 5), y: expect.closeTo(55, 5) },
+    });
+
+    // First Cmd+Z undoes only the post-gap nudge.
+    key(pin, 'z', { metaKey: true });
+    expect(handle!.getSession().items[0]!.shape).toEqual({
+      kind: 'pin',
+      pointPct: { x: expect.closeTo(51, 5), y: expect.closeTo(55, 5) },
+    });
+
+    // Second Cmd+Z undoes the entire 3-key rapid burst back to (50, 50).
+    key(pin, 'z', { metaKey: true });
+    expect(handle!.getSession().items[0]!.shape).toEqual({
+      kind: 'pin',
+      pointPct: { x: expect.closeTo(50, 5), y: expect.closeTo(50, 5) },
+    });
+  });
+
+  it('resizes a box via corner handle and undoes cleanly', async () => {
+    const root = await mount();
+    press(root, at(20, 20), at(50, 50));
+    key(type(root, 'box'), 'Enter');
+    $(root, '.pin')!.click();
+    const se = $<HTMLButtonElement>(root, '.resize-handle[data-corner="se"]')!;
+    expect(se.hidden).toBe(false);
+    se.dispatchEvent(
+      new PointerEvent('pointerdown', { ...at(50, 50), button: 0, isPrimary: true, pointerId: 2, bubbles: true }),
+    );
+    se.dispatchEvent(
+      new PointerEvent('pointermove', { ...at(70, 60), button: 0, isPrimary: true, pointerId: 2, bubbles: true }),
+    );
+    se.dispatchEvent(
+      new PointerEvent('pointerup', { ...at(70, 60), button: 0, isPrimary: true, pointerId: 2, bubbles: true }),
+    );
+    expect(handle!.getSession().items[0]!.shape).toEqual({
+      kind: 'box',
+      bboxPct: {
+        x: expect.closeTo(20, 5),
+        y: expect.closeTo(20, 5),
+        w: expect.closeTo(50, 5),
+        h: expect.closeTo(40, 5),
+      },
+    });
+  });
+});
+
+describe('JSON export preview & menu', () => {
+  const jsonPlugin = (): OutputPlugin => ({
+    id: 'json-export',
+    kind: 'output',
+    label: 'Structured JSON',
+    labels: { en: 'Structured JSON', zh: '结构化 JSON' },
+    supports: ['sdk'],
+    delivery: () => 'clipboard',
+    format: async (session, _o, { text }) => ({
+      kind: 'json',
+      data: text.formatSessionJson(session),
+      filename: 'pinmark-annotations.json',
+    }),
+    deliver,
+  });
+
+  it('renders formatted JSON preview with summary and exports via Copy JSON & Download JSON', async () => {
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    const root = await mount({ outputs: { send: 'json-export', json: 'json-export' } }, [
+      jsonPlugin(),
+    ]);
+    annotate(root, 'Check alignment', 25, 40);
+
+    // Send preview renders JSON summary + formatted JSON block with no missing-image warning.
+    byText(root, 'Copy for AI').click();
+    await flush();
+    expect($(root, '.json-summary')!.textContent).toContain('pinmark-annotations.json');
+    expect($(root, '.json-summary')!.textContent).toContain('1 annotation');
+    const pre = $(root, 'pre.json-preview')!.textContent!;
+    expect(JSON.parse(pre)).toMatchObject({
+      version: 1,
+      annotations: [{ seq: 1, comment: 'Check alignment' }],
+    });
+    expect($(root, '.payload')!.textContent).not.toContain('image is not copied');
+    byText(root, 'Back').click();
+
+    // Export menu Copy JSON.
+    choose(root, 'Copy JSON');
+    const copied = await (await written('text/plain')).text();
+    await flush();
+    expect(JSON.parse(copied)).toMatchObject({
+      annotations: [{ seq: 1, comment: 'Check alignment' }],
+    });
+    expect(notice(root)).toBe('JSON copied');
+
+    // Export menu Download JSON.
+    choose(root, 'Download JSON');
+    await flush();
+    expect(click).toHaveBeenCalledTimes(1);
+    const link = click.mock.contexts[0] as HTMLAnchorElement;
+    expect(link.download).toBe('pinmark-annotations.json');
+    expect(notice(root)).toBe('JSON downloaded');
+  });
+});
+
+describe('RetakeBar flow, pendingFrame swap, HoverHighlight & Inspector', () => {
+  it('runs RetakeBar with pointer pass-through, engine switching, and frame/mask replacement', async () => {
+    const retakenFrame = makeFrame({
+      id: 'frame-2',
+      redactionMasks: [{ x: 5, y: 5, w: 15, h: 10 }],
+    });
+    const onRetake = vi.fn(async () => ({ frame: retakenFrame }));
+    const root = await mount({
+      onRetake,
+      retakeEngines: ['display-media', 'snapdom'],
+      activeRetakeEngine: 'display-media',
+    });
+    const hostEl = document.querySelector<HTMLElement>('pinmark-annotator')!;
+    annotate(root, 'Before retake');
+
+    // Click Retake -> canvas hides, host becomes pointer-events: none, RetakeBar mounts.
+    byLabel(root, 'Retake screenshot').click();
+    expect(hostEl.style.getPropertyValue('pointer-events')).toBe('none');
+    expect($(root, '.retake-bar')).not.toBeNull();
+    expect($(root, '.dock')!.hidden).toBe(true);
+
+    // Switch engine via overflow menu and trigger capture via Space key.
+    root.querySelector<HTMLButtonElement>('[data-action="engine"]')!.click();
+    root.querySelector<HTMLButtonElement>('[data-engine="snapdom"]')!.click();
+    key(window, ' ', { code: 'Space' });
+    await flush();
+
+    expect(onRetake).toHaveBeenCalledWith('snapdom');
+    expect($(root, '.retake-bar')).toBeNull();
+    expect(hostEl.style.getPropertyValue('pointer-events')).toBe('auto');
+    expect(handle!.getSession().frames[0]!.id).toBe('frame-2');
+    expect(handle!.getSession().frames[0]!.redactionMasks).toHaveLength(1);
+    expect(handle!.getSession().items[0]!.frameId).toBe('frame-2');
+  });
+
+  it('seamlessly swaps background pendingFrame while preserving annotations, manual masks and undo', async () => {
+    let resolveUpgrade!: (value: { frame: AnnotationFrame }) => void;
+    const pendingFrame = new Promise<{ frame: AnnotationFrame }>((resolve) => {
+      resolveUpgrade = resolve;
+    });
+    const root = await mount({ pendingFrame });
+
+    // User annotates and draws a manual mask on the initial placeholder frame.
+    annotate(root, 'Live note', 40, 40);
+    byLabel(root, 'Black out an area').click();
+    press(root, at(10, 10), at(25, 25));
+
+    // Background HD frame resolves with an auto-detected mask.
+    resolveUpgrade({
+      frame: makeFrame({
+        id: 'frame-hd',
+        redactionMasks: [{ x: 70, y: 70, w: 10, h: 10 }],
+      }),
+    });
+    await flush();
+
+    const session = handle!.getSession();
+    expect(session.frames[0]!.id).toBe('frame-hd');
+    // Both auto-detected HD mask and user's manual mask are kept.
+    expect(session.frames[0]!.redactionMasks).toHaveLength(2);
+    expect(session.items[0]!.frameId).toBe('frame-hd');
+    // Media stayed ready without reverting to loading skeleton.
+    expect($(root, '.media')!.dataset.state).toBe('ready');
+
+    // Undo still works across the frame-id swap without throwing.
+    key($(root, '.surface')!, 'z', { metaKey: true });
+    expect(handle!.getSession().frames[0]!.redactionMasks).toHaveLength(0);
+  });
+
+  it('blocks send/preview and image exports while pendingFrame is pending, then unlocks on resolve', async () => {
+    let resolveUpgrade!: (value: { frame: AnnotationFrame }) => void;
+    const pendingFrame = new Promise<{ frame: AnnotationFrame }>((resolve) => {
+      resolveUpgrade = resolve;
+    });
+    const root = await mount({ pendingFrame });
+
+    expect($(root, '.hint')!.textContent).toBe('Capturing page screenshot…');
+    expect(notice(root)).toBe('Capturing page screenshot…');
+
+    // Annotating remains usable while background capture runs, but send/preview is blocked.
+    annotate(root, 'Check hero', 40, 40);
+    expect(byText(root, 'Send').disabled).toBe(true);
+    key($(root, '.surface')!, 'Enter', { metaKey: true });
+    expect($(root, '.preview')).toBeNull();
+    expect(notice(root)).toContain('still capturing');
+
+    // Image exports are disabled in the export menu so the 1x1 placeholder cannot be exported.
+    byLabel(root, 'Export').click();
+    expect(byText(root, 'Copy screenshot').disabled).toBe(true);
+    expect(byText(root, 'Copy numbered image').disabled).toBe(true);
+    key(window, 'Escape');
+
+    // Once pendingFrame resolves, send/preview succeeds with the upgraded frame.
+    const hdBlob = new Blob(['hd-frame'], { type: 'image/png' });
+    resolveUpgrade({
+      frame: makeFrame({
+        id: 'frame-hd',
+        asset: { kind: 'blob', blob: hdBlob, mime: 'image/png', source: 'browser-screenshot' },
+      }),
+    });
+    await flush();
+
+    expect(byText(root, 'Send').disabled).toBe(false);
+    expect(notice(root)).toBeNull();
+    byText(root, 'Send').click();
+    await flush();
+    expect($(root, '.preview')).not.toBeNull();
+    byText(root, 'Send now').click();
+    expect(deliver).toHaveBeenCalledTimes(1);
+    expect(handle!.getSession().frames[0]!.id).toBe('frame-hd');
+  });
+
+  it('surfaces pendingFrame rejection, blocks sending the 1x1 placeholder, and recovers via retake', async () => {
+    let rejectUpgrade!: (reason?: unknown) => void;
+    const pendingFrame = new Promise<{ frame: AnnotationFrame }>((_resolve, reject) => {
+      rejectUpgrade = reject;
+    });
+    const retakenFrame = makeFrame({ id: 'frame-retaken' });
+    const onRetake = vi.fn(async () => ({ frame: retakenFrame }));
+    const root = await mount({
+      pendingFrame,
+      onRetake,
+      retakeEngines: ['snapdom', 'display-media'],
+      activeRetakeEngine: 'snapdom',
+    });
+
+    annotate(root, 'Broken button', 50, 50);
+
+    const blankErr = Object.assign(new Error('Page snapshot rendered blank; try browser capture'), {
+      code: 'SNAPSHOT_BLANK',
+      wordings: {
+        en: 'Page snapshot rendered blank; try browser capture',
+        zh: '页面重绘为空白，请改用浏览器截屏',
+      },
+    });
+    rejectUpgrade(blankErr);
+    await flush();
+
+    // Error is surfaced in both notice and hint, Retake stays available, send/export stay blocked.
+    expect(notice(root)).toContain('Page snapshot rendered blank; try browser capture');
+    expect($(root, '.hint')!.textContent).toContain('Page screenshot failed');
+    expect(byText(root, 'Send').disabled).toBe(true);
+    expect(byLabel(root, 'Retake screenshot').disabled).toBe(false);
+
+    // Cmd+Enter cannot bypass the guard to send the 1x1 placeholder.
+    key($(root, '.surface')!, 'Enter', { metaKey: true });
+    expect($(root, '.preview')).toBeNull();
+    expect(deliver).not.toHaveBeenCalled();
+
+    byLabel(root, 'Export').click();
+    expect(byText(root, 'Copy screenshot').disabled).toBe(true);
+    expect(byText(root, 'Download screenshot').disabled).toBe(true);
+    key(window, 'Escape');
+
+    // Recovering via Retake clears the failed state and unlocks send/preview.
+    byLabel(root, 'Retake screenshot').click();
+    key(window, ' ', { code: 'Space' });
+    await flush();
+    $(root, '.media img')!.dispatchEvent(new Event('load'));
+
+    expect(onRetake).toHaveBeenCalledOnce();
+    expect(byText(root, 'Send').disabled).toBe(false);
+    byText(root, 'Send').click();
+    await flush();
+    expect($(root, '.preview')).not.toBeNull();
+    byText(root, 'Send now').click();
+    expect(deliver).toHaveBeenCalledTimes(1);
+    expect(handle!.getSession().frames[0]!.id).toBe('frame-retaken');
+  });
+
+  it('snaps pins to hovered element center, bypasses with Alt, and snaps arrow ends to edge midpoints', async () => {
+    const targetRect = {
+      x: MEDIA.x + MEDIA.w * 0.2,
+      y: MEDIA.y + MEDIA.h * 0.2,
+      w: MEDIA.w * 0.2,
+      h: MEDIA.h * 0.2,
+    };
+    const endRect = {
+      x: MEDIA.x + MEDIA.w * 0.6,
+      y: MEDIA.y + MEDIA.h * 0.6,
+      w: MEDIA.w * 0.2,
+      h: MEDIA.h * 0.2,
+    };
+    const resolveMagneticTarget = vi.fn((pt: { x: number; y: number }) => {
+      if (
+        pt.x >= targetRect.x &&
+        pt.x <= targetRect.x + targetRect.w &&
+        pt.y >= targetRect.y &&
+        pt.y <= targetRect.y + targetRect.h
+      ) {
+        return { rect: targetRect, tagName: 'BUTTON', label: 'btn-a' };
+      }
+      if (
+        pt.x >= endRect.x &&
+        pt.x <= endRect.x + endRect.w &&
+        pt.y >= endRect.y &&
+        pt.y <= endRect.y + endRect.h
+      ) {
+        return { rect: endRect, tagName: 'DIV', label: 'box-b' };
+      }
+      return null;
+    });
+
+    const root = await mount({ resolveMagneticTarget });
+    expect($(root, '.hover-highlight')).not.toBeNull();
+
+    // Clicking off-center inside targetRect snaps pin to its center (30%, 30%).
+    press(root, at(22, 22));
+    key(type(root, 'snapped pin'), 'Enter');
+    expect(handle!.getSession().items[0]!.shape).toEqual({
+      kind: 'pin',
+      pointPct: { x: expect.closeTo(30, 4), y: expect.closeTo(30, 4) },
+    });
+
+    // Holding Alt bypasses snapping for freehand placement (22%, 22%).
+    const surfaceEl = $(root, '.surface')!;
+    surfaceEl.dispatchEvent(
+      new PointerEvent('pointerdown', { ...at(22, 22), altKey: true, button: 0, isPrimary: true, pointerId: 1, bubbles: true }),
+    );
+    surfaceEl.dispatchEvent(
+      new PointerEvent('pointerup', { ...at(22, 22), altKey: true, button: 0, isPrimary: true, pointerId: 1, bubbles: true }),
+    );
+    key(type(root, 'freehand pin'), 'Enter');
+    expect(handle!.getSession().items[1]!.shape).toEqual({
+      kind: 'pin',
+      pointPct: { x: expect.closeTo(22, 4), y: expect.closeTo(22, 4) },
+    });
+
+    // Arrow endpoints snap to nearest edge midpoints of start/end elements.
+    byLabel(root, 'Arrow').click();
+    // Near right edge of targetRect (39%, 30%) -> right midpoint (40%, 30%).
+    // Near left edge of endRect (61%, 70%) -> left midpoint (60%, 70%).
+    press(root, at(39, 30), at(61, 70));
+    key(type(root, 'snapped arrow'), 'Enter');
+    expect(handle!.getSession().items[2]!.shape).toEqual({
+      kind: 'arrow',
+      fromPct: { x: expect.closeTo(40, 4), y: expect.closeTo(30, 4) },
+      toPct: { x: expect.closeTo(60, 4), y: expect.closeTo(70, 4) },
+    });
+  });
+
+  it('toggles Dev info inspector popover showing enriched DOM and diagnostics, and closes on Escape', async () => {
+    const domEnricher: AnnotatorPlugin = {
+      id: 'dom-hybrid-enricher',
+      kind: 'enricher',
+      supports: ['sdk'],
+      capabilities: ['read:dom'],
+      enrichItem: async () => ({
+        dom: {
+          status: 'matched',
+          capturedAt: Date.now(),
+          matches: [
+            {
+              tagName: 'BUTTON',
+              cssSelector: 'button.pay-now',
+              confidence: 'high',
+              testId: 'pay-btn',
+              interactiveState: { disabled: true },
+            },
+          ],
+        },
+      }),
+    };
+    const consoleEnricher: AnnotatorPlugin = {
+      id: 'console-errors',
+      kind: 'enricher',
+      supports: ['sdk'],
+      enrichItem: async () => ({
+        extras: {
+          'console-errors': {
+            entries: [{ level: 'error', message: 'Payment API failed', at: Date.now() }],
+          },
+        },
+      }),
+    };
+    const root = await mount({}, [domEnricher, consoleEnricher]);
+    annotate(root, 'Button broken');
+    await flush();
+
+    // Toggle open from capsule.
+    const inspectBtn = $<HTMLButtonElement>(root, 'button[aria-label="Dev info"]')!;
+    inspectBtn.click();
+    const popover = $(root, '.inspector');
+    expect(popover).not.toBeNull();
+    expect(inspectBtn.getAttribute('aria-expanded')).toBe('true');
+    expect(popover!.textContent).toContain('button.pay-now');
+    expect(popover!.textContent).toContain('pay-btn');
+    expect(popover!.textContent).toContain('disabled');
+    expect(popover!.textContent).toContain('Payment API failed');
+
+    // Escape closes inspector without closing annotator.
+    key(popover!, 'Escape');
+    expect($(root, '.inspector')).toBeNull();
+    expect(inspectBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(document.querySelector('pinmark-annotator')).not.toBeNull();
   });
 });

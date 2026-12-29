@@ -9,6 +9,7 @@ import {
   defaultIdGen,
   removeItem,
   removeRedactionMask,
+  restoreSession,
   setEnvironment,
   updateItem,
 } from './session.js';
@@ -213,5 +214,53 @@ describe('session without annotations', () => {
     const markdown = formatAnnotatedMarkdown(empty);
     expect(markdown).toContain('No annotations. Screenshot only.');
     expect(markdown).not.toContain('## Environment');
+  });
+});
+
+describe('arrow items and toDom enrichment lifecycle', () => {
+  const arrow: AnnotationShape = {
+    kind: 'arrow',
+    fromPct: { x: 10, y: 20 },
+    toPct: { x: 60, y: 40 },
+    bend: 15,
+  };
+
+  it('supports adding, enriching with toDom, updating and restoring arrows', () => {
+    const deps = makeDeps();
+    const base = createSession({ scopeKey: 'demo', frame }, deps);
+    const added = addItem(base, { shape: arrow, comment: 'move here' }, deps);
+    const itemId = added.items[0]!.id;
+    const enriched = applyEnrichment(
+      added,
+      {
+        itemId,
+        baseRevision: 0,
+        pluginId: 'dom-enricher',
+        patch: {
+          dom: { status: 'unavailable', reason: 'from' },
+          toDom: { status: 'unavailable', reason: 'to' },
+        },
+      },
+      deps,
+    );
+    expect(enriched.applied).toBe(true);
+    expect(enriched.session.items[0]?.enrichment).toEqual({
+      dom: { status: 'unavailable', reason: 'from' },
+      toDom: { status: 'unavailable', reason: 'to' },
+    });
+
+    const moved = updateItem(
+      enriched.session,
+      itemId,
+      { shape: { ...arrow, bend: -15 } },
+      deps,
+    );
+    expect(moved.items[0]?.enrichment).toEqual({});
+    expect(moved.items[0]?.shape).toEqual({ ...arrow, bend: -15 });
+
+    const restored = restoreSession(moved, enriched.session, deps);
+    expect(restored.items[0]?.shape).toEqual(arrow);
+    expect(restored.items[0]?.enrichment.toDom).toEqual({ status: 'unavailable', reason: 'to' });
+    expect(() => validateSession(restored)).not.toThrow();
   });
 });

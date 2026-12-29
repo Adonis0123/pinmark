@@ -102,6 +102,20 @@ const SECRET = new RegExp(
 const BEARER = /\b(Bearer|Basic)\s+[\w.~+/=-]{8,}/gi;
 const COOKIE = /\b((?:set-)?cookie\s*:\s*)[^\n]+/gi;
 const CJK_STOP = '，。；：！？、（）【】《》「」“”‘’…';
+const CREDENTIAL_KEY =
+  '(?:[\\w-]{0,40}(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential|jwt|csrf|cookie)s?|session[_-]?id)';
+/** Escaped JSON pairs such as `\"password\":\"abc\"` inside nested JSON strings or logs. */
+const ESCAPED_JSON_KEY_VALUE = new RegExp(
+  `(\\\\"${CREDENTIAL_KEY}\\\\"\\s*:\\s*\\\\")` +
+    '(?:[^\\\\"\\r\\n]|\\\\\\\\(?:\\\\\\\\|\\\\"|[^\\\\"\\r\\n]))+' +
+    '(\\\\")',
+  'gi',
+);
+/** Quoted JSON pairs such as `"password": "my secret"` whose values may include spaces. */
+const QUOTED_JSON_KEY_VALUE = new RegExp(
+  `((?<!\\\\)"${CREDENTIAL_KEY}"\\s*:\\s*")` + '(?:[^\\\\"\\r\\n]|\\\\[^\\r\\n])+' + '(")',
+  'gi',
+);
 /** The value ends where Chinese text continues an ASCII one: `token=abc然后`. */
 const KEY_VALUE = new RegExp(
   '\\b([\\w-]{0,40}(?:token|secret|password|passwd|api[_-]?key|authorization)["\']?\\s*[=:]\\s*["\']?)' +
@@ -110,6 +124,80 @@ const KEY_VALUE = new RegExp(
 );
 const QUERY_VALUE = /([?&])([\w.%[\]-]{1,64})=[^\s&#"'<>`]+/g;
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const UUID_INLINE = /[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/i;
+const CARD_CANDIDATE =
+  /(?<![0-9A-Za-z]|\d-)(?:\d{13,19}|(?:\d+-){1,18}\d+|(?:\d+ ){1,18}\d+)(?![0-9A-Za-z]|-\d)/g;
+const ISO_LIKE_DATETIME =
+  /^(?:19|20)\d\d[ -](?:0[1-9]|1[0-2])[ -](?:0[1-9]|[12]\d|3[01])(?:[ -][0-2]\d(?:[ -][0-5]\d){1,2})?$/;
+const COMPACT_TIMESTAMP =
+  /^(?:19|20)\d\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])[0-2]\d[0-5]\d[0-5]\d(?:\d{3})?$/;
+/** 13-digit Unix ms (2001..2286) and 16-digit Unix us (2017..2033) timestamps never start real card IINs. */
+const UNIX_EPOCH = /^1(?:\d{12}|[5-9]\d{14})$/;
+
+function isValidLuhn(digits: string): boolean {
+  if (digits.length < 13 || digits.length > 19 || /^0+$/.test(digits)) return false;
+  let sum = 0;
+  let double = false;
+  for (let i = digits.length - 1; i >= 0; i--) {
+    let n = digits.charCodeAt(i) - 48;
+    if (double) {
+      n *= 2;
+      if (n > 9) n -= 9;
+    }
+    sum += n;
+    double = !double;
+  }
+  return sum % 10 === 0;
+}
+
+function isPhonePrefixed(offset: number, full: string): boolean {
+  const before = full.slice(Math.max(0, offset - 10), offset);
+  // Reject phone numbers prefixed by a country code (`+86 ...`) or area code in parens (`(800) ...`).
+  return /(?:\+|\(\d{1,5}\)[ -]?)$/.test(before);
+}
+
+function isPaymentCardCandidate(
+  candidate: string,
+  offset: number,
+  full: string,
+): boolean {
+  if (ISO_LIKE_DATETIME.test(candidate)) return false;
+  const digits = candidate.replace(/[ -]/g, '');
+  if (digits.length < 13 || digits.length > 19) return false;
+  if (candidate === digits && (COMPACT_TIMESTAMP.test(digits) || UNIX_EPOCH.test(digits))) {
+    return false;
+  }
+  if (isPhonePrefixed(offset, full)) return false;
+  if (candidate.includes('-')) {
+    const window = full.slice(
+      Math.max(0, offset - 24),
+      Math.min(full.length, offset + candidate.length + 24),
+    );
+    if (UUID_INLINE.test(window)) return false;
+  }
+  return isValidLuhn(digits);
+}
+
+/** Redacts 13-19 digit Luhn-verified payment cards in free prose while sparing dates, timestamps, UUIDs and phones. */
+function redactCards(text: string): string {
+  return text.replace(CARD_CANDIDATE, (match, offset: number, full: string) => {
+    if (isPhonePrefixed(offset, full)) return match;
+    if (isPaymentCardCandidate(match, offset, full)) return REDACTED;
+    // A preceding standalone number (e.g. `Qty 2 4532 0151 1283 0366`) can join a space-separated card.
+    if (match.includes(' ')) {
+      const parts = match.split(' ');
+      let advance = 0;
+      for (let i = 1; i < parts.length; i++) {
+        advance += parts[i - 1]!.length + 1;
+        const tail = parts.slice(i).join(' ');
+        if (isPaymentCardCandidate(tail, offset + advance, full)) {
+          return `${parts.slice(0, i).join(' ')} ${REDACTED}`;
+        }
+      }
+    }
+    return match;
+  });
+}
 
 function test(pattern: RegExp, value: string): boolean {
   return new RegExp(pattern.source, pattern.flags.replace('g', '')).test(value);
@@ -120,7 +208,14 @@ const DATE = /^(?:19|20)\d\d(?:(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))?$/;
 
 /** Tokens, ids and emails. Expects percent-decoded text. */
 function looksSensitive(segment: string, minDigits = 4): boolean {
-  if (test(EMAIL, segment) || test(SECRET, segment) || UUID.test(segment)) return true;
+  if (
+    test(EMAIL, segment) ||
+    test(SECRET, segment) ||
+    UUID.test(segment) ||
+    redactCards(segment) !== segment
+  ) {
+    return true;
+  }
   if (/^\d+$/.test(segment)) return segment.length >= minDigits && !DATE.test(segment);
   return segment.split(/[-_.~:;,=+ \u0080-\uffff]/).some((part) => {
     const mixed = /\d/.test(part) && /[a-z]/i.test(part);
@@ -331,6 +426,8 @@ const LOCAL_PATH = new RegExp(
  */
 function redactAssignments(text: string, rules: RedactionRules): string {
   return text
+    .replace(ESCAPED_JSON_KEY_VALUE, `$1${REDACTED}$2`)
+    .replace(QUOTED_JSON_KEY_VALUE, `$1${REDACTED}$2`)
     .replace(COOKIE, `$1${REDACTED}`)
     .replace(BEARER, `$1 ${REDACTED}`)
     .replace(KEY_VALUE, (match, prefix: string, at: number) => {
@@ -343,12 +440,14 @@ function redactAssignments(text: string, rules: RedactionRules): string {
 
 /** Text without URLs and paths. */
 function redactLeaf(text: string, rules: RedactionRules): string {
-  return text
-    .replace(SECRET, REDACTED)
-    .replace(QUERY_VALUE, (match, sep: string, name: string) =>
-      rules.keepQueryParams.includes(name) ? match : `${sep}${name}=${REDACTED}`,
-    )
-    .replace(EMAIL, REDACTED);
+  return redactCards(
+    text
+      .replace(SECRET, REDACTED)
+      .replace(QUERY_VALUE, (match, sep: string, name: string) =>
+        rules.keepQueryParams.includes(name) ? match : `${sep}${name}=${REDACTED}`,
+      )
+      .replace(EMAIL, REDACTED),
+  );
 }
 
 /** For strings that are not prose: selectors and source paths. */
@@ -486,8 +585,7 @@ function redactPlain(text: string, rules: RedactionRules): string {
   );
 }
 
-/** Free text: URLs with or without scheme, local paths, emails, credentials. Idempotent. */
-export function redactText(text: string, rules: RedactionRules): string {
+function redactTextResolved(text: string, rules: RedactionRules): string {
   const safe = redactAssignments(text, rules);
   return rewrite(
     safe,
@@ -496,6 +594,11 @@ export function redactText(text: string, rules: RedactionRules): string {
     ({ url }) => redactUrl(url, rules),
     (rest) => redactPlain(rest, rules),
   );
+}
+
+/** Free text: URLs with or without scheme, local paths, emails, credentials, cards. Idempotent. */
+export function redactText(text: string, rules?: Partial<RedactionRules>): string {
+  return redactTextResolved(text, resolveRedactionRules(rules));
 }
 
 const SAFE_ATTRIBUTES = new Set(['role', 'type', 'data-testid', 'data-test', 'data-cy', 'data-qa']);
@@ -510,7 +613,7 @@ export function redactSelector(selector: string, rules: RedactionRules): string 
     const safe =
       SAFE_ATTRIBUTES.has(name.toLowerCase()) &&
       !looksSensitive(value) &&
-      redactText(value, rules) === value;
+      redactTextResolved(value, rules) === value;
     const text = safe ? raw : `"${REDACTED}"`;
     kept.push(`[${name}${op}${text}${flag ? ` ${String(flag)}` : ''}]`);
     return `[${kept.length - 1}]`;
@@ -557,7 +660,7 @@ function redactString(key: string, value: string, ctx: Context): string {
   if (/host(?:name)?$/.test(key)) return redactHost(value);
   if (/selector$/.test(key)) return redactSelector(value, rules);
   if (/(?:filepath|sourcepath|file|filename)$/.test(key)) return redactSourcePath(value, rules);
-  if (key === 'textsnippet') return truncate(redactText(value, rules), rules.maxTextSnippet);
+  if (key === 'textsnippet') return truncate(redactTextResolved(value, rules), rules.maxTextSnippet);
   return redactDocument(value, ctx);
 }
 
@@ -586,7 +689,7 @@ function redactValue(key: string, value: unknown, ctx: Context, ancestors: objec
 
   const entries = new Map<string, unknown>();
   for (const [k, v] of Object.entries(value)) {
-    const safeKey = redactText(k, ctx.rules);
+    const safeKey = redactTextResolved(k, ctx.rules);
     let unique = safeKey;
     for (let n = 2; entries.has(unique); n++) unique = `${safeKey}#${n}`;
     entries.set(unique, redactValue(normalizeKey(k), v, ctx, next));
@@ -630,11 +733,11 @@ function redactFences(text: string, ctx: Context): string {
     } catch {
       continue;
     }
-    out += redactText(text.slice(last, m.index), ctx.rules);
+    out += redactTextResolved(text.slice(last, m.index), ctx.rules);
     out += fenceJson(redactValue('', data, { ...ctx, lines: [] }, []));
     last = m.index + m[0].length;
   }
-  return out + redactText(text.slice(last), ctx.rules);
+  return out + redactTextResolved(text.slice(last), ctx.rules);
 }
 
 /** Key-aware redaction of plain JSON data, for text that is formatted outside the pipeline. */
@@ -657,7 +760,7 @@ export function redactData(
 }
 
 function redactFilename(filename: string, rules: RedactionRules): string {
-  const name = redactText(filename, rules)
+  const name = redactTextResolved(filename, rules)
     .split('')
     .map((ch) => (ch < ' ' || '\\/:*?"<>|'.includes(ch) ? '_' : ch))
     .join('');
@@ -715,6 +818,16 @@ function redactPayload(
   switch (payload.kind) {
     case 'text':
       return { kind: 'text', text: redactDocument(payload.text, ctx) };
+    case 'json': {
+      if (!isPlainObject(payload.data)) {
+        throw new RedactionError('JSON payload data must be a plain object');
+      }
+      return {
+        kind: 'json',
+        data: redactValue('', payload.data, ctx, []) as Record<string, unknown>,
+        filename: redactFilename(payload.filename, ctx.rules),
+      };
+    }
     case 'image':
       return {
         kind: 'image',

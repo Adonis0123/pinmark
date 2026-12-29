@@ -1,7 +1,8 @@
-import type { Rect } from '@ua/core';
+import type { MediaLayout, Rect } from '@ua/core';
 import { describe, expect, it } from 'vitest';
 import type { Area, NotePlace } from './layout.js';
 import { NOTE_EXTRAS, placeNote, shiftAbove } from './layout.js';
+import { anchorRect, markBounds } from './marks.js';
 
 const area = (w: number, h: number, more: Partial<Area> = {}): Area => ({ x: 0, y: 0, w, h, hasKeyboard: false, ...more });
 const toolbar = ({ w, h }: Area): Rect => ({ x: (w - 340) / 2, y: h - 56, w: 340, h: 44 });
@@ -144,5 +145,33 @@ describe('place of a note', () => {
     expect(top).toBe(12);
     expect(note(at, 56).y).toBeGreaterThanOrEqual(top + mark.h);
     expect(note(at, at.h).y).toBeGreaterThanOrEqual(top + 28);
+  });
+
+  it('places notes clear of straight and curved arrow bounds and their start badge', () => {
+    const view = area(1280, 720);
+    const layout: MediaLayout = {
+      contentBox: { x: 100, y: 40, w: 1000, h: 600 },
+      naturalW: 1000,
+      naturalH: 600,
+      objectFit: 'fill',
+    };
+    const arrow = {
+      kind: 'arrow' as const,
+      fromPct: { x: 20, y: 50 },
+      toPct: { x: 50, y: 50 },
+      bend: 30,
+    };
+    const curveRect = anchorRect(arrow, layout);
+    // Curve bends downward (+30% of 300px chord = 90px sagitta).
+    expect(curveRect.h).toBeGreaterThan(80);
+    const { all, badge } = markBounds(arrow, layout, view);
+    expect(all.y).toBeLessThanOrEqual(badge.y);
+    expect(all.y + all.h).toBeGreaterThanOrEqual(curveRect.y + curveRect.h);
+
+    const at = place(view, all, { top: badge.y + badge.h, bottom: all.y + all.h });
+    const rect = note(at, at.h);
+    expect(touches(rect, all)).toBe(false);
+    expect(touches(rect, toolbar(view))).toBe(false);
+    expect(isInside(rect, view)).toBe(true);
   });
 });

@@ -62,7 +62,11 @@ describe('switching built-in plugins', () => {
   it.each([
     ['an unknown id', { 'env-contxt': { enabled: false } }, '"env-contxt"'],
     ['the memory store, which is always there', { 'memory-only': { enabled: false } }, '"memory-only"'],
-    ['a plugin that does not exist yet', { 'console-errors': { enabled: true } }, '"console-errors"'],
+    [
+      'snapdom without a runtime snapdom function',
+      { 'page-screenshot-snapdom': { enabled: true } },
+      '"page-screenshot-snapdom"',
+    ],
     ['a bad configuration', { 'webhook-multipart': { enabled: true } }, '"webhook-multipart"'],
   ])('refuses %s instead of ignoring it', async (_name, builtins, message) => {
     const options = { builtins } as CreateAnnotatorOptions;
@@ -73,12 +77,17 @@ describe('switching built-in plugins', () => {
   it('names every plugin of the catalog that can be switched', () => {
     const known: Record<keyof NonNullable<CreateAnnotatorOptions['builtins']>, true> = {
       'media-element': true,
+      'page-screenshot-display-media': true,
+      'page-screenshot-snapdom': true,
       'dom-hybrid-enricher': true,
       'env-context': true,
+      'console-errors': true,
+      'failed-requests': true,
       'indexeddb-history': true,
       'image-edit-prompt': true,
       'ai-clipboard-som': true,
       'screenshot-export': true,
+      'json-export': true,
       'webhook-multipart': true,
     };
     const ids = PLUGIN_CATALOG.filter(
@@ -102,6 +111,77 @@ describe('switching built-in plugins', () => {
     addPin();
     expect(root().querySelector<HTMLButtonElement>('.capsule .btn.primary')!.disabled).toBe(false);
     await annotator.destroy();
+  });
+
+  it('keeps console-errors and failed-requests off by default and attaches them when opted in', async () => {
+    const defaultText = await sent({});
+    expect(defaultText).not.toContain('"console-errors"');
+    expect(defaultText).not.toContain('"failed-requests"');
+
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).includes('api.example')) return new Response('boom', { status: 500 });
+        throw new TypeError('Failed to fetch');
+      }),
+    );
+    const onSend = vi.fn((_result: SendResult) => undefined);
+    const annotator = createAnnotator({
+      onSend,
+      builtins: {
+        'console-errors': { enabled: true },
+        'failed-requests': { enabled: true },
+      },
+    });
+    await annotator.open(photo());
+    console.error('render-boom');
+    await fetch('https://api.example/v1/items?token=s3cret');
+    addPin();
+    button('Send')!.click();
+    await vi.waitFor(() => expect(button('Send now')?.disabled).toBe(false));
+    button('Send now')!.click();
+    await vi.waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    const text = onSend.mock.calls[0]![0].text;
+    expect(text).toContain('"console-errors"');
+    expect(text).toContain('render-boom');
+    expect(text).toContain('"failed-requests"');
+    expect(text).toContain('https://api.example/v1/items');
+    expect(text).not.toContain('s3cret');
+    await annotator.destroy();
+    errorSpy.mockRestore();
+  });
+
+  it('enables json-export by default and delivers redacted structured JSON', async () => {
+    const copied: string[] = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: vi.fn(async (text: string) => void copied.push(text)) },
+    });
+    const annotator = createAnnotator({ outputs: { send: 'json-export' } });
+    await annotator.open(photo());
+    addPin();
+    root().querySelector<HTMLButtonElement>('.capsule .btn.primary')!.click();
+    await vi.waitFor(() => expect(root().querySelector('.json-preview')).not.toBeNull());
+    const confirmBtn = root().querySelector<HTMLButtonElement>('.preview footer .btn.primary')!;
+    await vi.waitFor(() => expect(confirmBtn.disabled).toBe(false));
+    confirmBtn.click();
+    await vi.waitFor(() => expect(copied).toHaveLength(1));
+    const parsed = JSON.parse(copied[0]!) as {
+      version: number;
+      annotations: Array<{ comment: string }>;
+    };
+    expect(parsed.version).toBe(1);
+    expect(parsed.annotations[0]?.comment).toBe('hi');
+    await annotator.destroy();
+
+    const withoutJson = createAnnotator({ builtins: { 'json-export': { enabled: false } } });
+    await withoutJson.open(photo());
+    addPin();
+    root().querySelector<HTMLButtonElement>('[aria-label="Export"]')!.click();
+    expect(button('Copy JSON')).toBeUndefined();
+    await withoutJson.destroy();
+    Reflect.deleteProperty(navigator, 'clipboard');
   });
 });
 

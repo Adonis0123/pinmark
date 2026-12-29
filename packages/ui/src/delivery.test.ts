@@ -10,6 +10,7 @@ import {
   addItem,
   createAttachment,
   createSession,
+  formatSessionJson,
   OutputError,
   setEnvironment,
   StorageError,
@@ -18,10 +19,14 @@ import { afterEach, describe, expect, it } from 'vitest';
 import * as messages from './messages.js';
 import { writeInOrder } from './draft-queue.js';
 import {
+  exportFilename,
+  hasImage,
+  jsonOf,
   missingFrom,
   pictureLeftBehind,
   PixelsUnavailableError,
   textLeftBehind,
+  textOf,
   textSources,
 } from './payload.js';
 import { withoutUncollected } from './restored.js';
@@ -449,5 +454,66 @@ describe('withoutUncollected', () => {
   it('returns the same session when there is nothing to drop', () => {
     const session = oneItem();
     expect(withoutUncollected(session, { enrichers: [], environment: undefined })).toBe(session);
+  });
+
+  it('drops arrow toDom alongside dom when no DOM enricher is active', () => {
+    const session = oneItem();
+    const withToDom = {
+      ...session,
+      items: session.items.map((item) => ({
+        ...item,
+        enrichment: {
+          dom: { status: 'unavailable' as const },
+          toDom: { status: 'unavailable' as const },
+        },
+      })),
+    };
+    const stripped = withoutUncollected(withToDom, { enrichers: [], environment: undefined });
+    expect(stripped.items[0]!.enrichment).toEqual({});
+    const kept = withoutUncollected(withToDom, {
+      enrichers: [{ id: 'dom', capabilities: ['read:dom'] }],
+      environment: undefined,
+    });
+    expect(kept.items[0]!.enrichment.toDom).toEqual({ status: 'unavailable' });
+  });
+});
+
+describe('json output payloads', () => {
+  it('handles kind === "json" in hasImage, textOf, jsonOf, textSources, exportFilename and missingFrom', async () => {
+    const session = oneItem();
+    const data = formatSessionJson(session);
+    const payload: OutputPayload = { kind: 'json', data, filename: 'pinmark-annotations.json' };
+
+    expect(hasImage(payload)).toBe(false);
+    expect(jsonOf(payload)).toEqual({
+      text: JSON.stringify(data, null, 2),
+      filename: 'pinmark-annotations.json',
+    });
+    expect(textOf(payload)).toBe(JSON.stringify(data, null, 2));
+    expect(missingFrom(payload, session)).toBeNull();
+    expect(exportFilename('json', 'application/json', new Date(2026, 0, 2, 3, 4, 5))).toBe(
+      'pinmark-json-20260102-030405.json',
+    );
+
+    // Missing or altered comment in JSON data is caught by missingFrom.
+    expect(
+      missingFrom({ kind: 'json', data: { annotations: [{ seq: 1, comment: 'changed' }] }, filename: 'a.json' }, session),
+    ).toEqual({ what: 'comments', seqs: [1] });
+
+    // Reference images not carried by JSON are reported as missing references.
+    const header = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0];
+    const attachments = [await createAttachment({ blob: new Blob([new Uint8Array(header)], { type: 'image/png' }) })];
+    const withRef = addItem(emptySession(), { shape, comment: 'one', attachments });
+    expect(
+      missingFrom({ kind: 'json', data: formatSessionJson(withRef), filename: 'a.json' }, withRef),
+    ).toEqual({ what: 'references', count: 1, total: 1, seqs: [1] });
+
+    // textSources skips the json output role unless explicitly requested as text role.
+    const all = [{ id: 'json-export' }, { id: 'ai-clipboard-som' }];
+    expect(textSources(all, { json: 'json-export' })).toEqual(['ai-clipboard-som']);
+    expect(textSources(all, { text: 'json-export', json: 'json-export' })).toEqual([
+      'json-export',
+      'ai-clipboard-som',
+    ]);
   });
 });

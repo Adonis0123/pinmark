@@ -4,9 +4,18 @@ export type PointPct = { x: number; y: number };
 /** Percent rectangle. Finite, each value 0..100, x+w<=100 and y+h<=100 (see `assertBBoxPct`). */
 export type BBoxPct = { x: number; y: number; w: number; h: number };
 
+/** Signed perpendicular sagitta at midpoint as % of chord length, clamped to [-50, 50]. 0/omitted = straight. */
+export type ArrowShape = {
+  kind: 'arrow';
+  fromPct: PointPct;
+  toPct: PointPct;
+  bend?: number;
+};
+
 export type AnnotationShape =
   | { kind: 'pin'; pointPct: PointPct }
-  | { kind: 'box'; bboxPct: BBoxPct };
+  | { kind: 'box'; bboxPct: BBoxPct }
+  | ArrowShape;
 
 export type CaptureSource = 'original-media' | 'browser-screenshot' | 'host-callback';
 
@@ -46,6 +55,17 @@ export type SurfaceMeta =
       scrollY: number;
     };
 
+export type InteractiveState = {
+  disabled?: boolean;
+  checked?: boolean | 'mixed';
+  expanded?: boolean;
+  selected?: boolean;
+  pressed?: boolean | 'mixed';
+  invalid?: boolean;
+  required?: boolean;
+  readonly?: boolean;
+};
+
 export type DomMatch = {
   tagName: string;
   cssSelector: string;
@@ -55,6 +75,8 @@ export type DomMatch = {
   ariaLabel?: string;
   /** Visible text only, at most 120 characters. */
   textSnippet?: string;
+  textTruncated?: boolean;
+  interactiveState?: InteractiveState;
   /** Allowlisted 10-12 properties. */
   computedStyles?: Record<string, string>;
   source?: {
@@ -64,6 +86,10 @@ export type DomMatch = {
     line?: number;
     column?: number;
     componentStack: string[];
+    /** Opt-in: sanitized own prop names (max 16). */
+    propKeys?: string[];
+    /** Opt-in: strictly allowlisted non-sensitive primitive enum props. */
+    safeProps?: Record<string, string | number | boolean>;
   };
 };
 
@@ -127,6 +153,8 @@ export type AnnotationItem = {
   revision: number;
   enrichment: {
     dom?: DomEnrichment;
+    /** Target endpoint DOM for `arrow` shapes (`toPct`). */
+    toDom?: DomEnrichment;
     cropAsset?: { kind: 'blob'; blob: Blob; mime: string };
     /** First-level key is the plugin id. */
     extras?: Record<string, Record<string, unknown>>;
@@ -167,6 +195,8 @@ export interface PluginBase {
 
 export interface CaptureResult {
   frame: AnnotationFrame;
+  /** Runtime only. Resolves when background HD capture replaces an initial live placeholder frame. */
+  pendingFrame?: Promise<CaptureResult>;
   /** Runtime only. Never serialize or store it. */
   runtimeCapabilities?: {
     resolveDomAt?: (shape: AnnotationShape, signal: AbortSignal) => Promise<DomEnrichment>;
@@ -229,6 +259,7 @@ export type OutputAttachment = {
 
 export type OutputPayload =
   | { kind: 'text'; text: string }
+  | { kind: 'json'; data: Record<string, unknown>; filename: string }
   | { kind: 'image'; image: ImageAsset; filename: string }
   | {
       kind: 'bundle';
@@ -349,6 +380,8 @@ export type FormatOptions = {
 export type MarkdownFormatOptions = FormatOptions & {
   /** Wins over `session.environment`, which wins over an item's `extras['env-context']`. */
   environment?: EnvContext | undefined;
+  /** UTF-8 byte ceiling for progressive untrusted-data trimming. Default 32_768; 0 disables trimming. */
+  maxBytes?: number | undefined;
 };
 
 /**
@@ -374,6 +407,10 @@ export interface OutputHelpers {
       session: Readonly<AnnotationSession>,
       options?: MarkdownFormatOptions,
     ): string;
+    formatSessionJson(
+      session: Readonly<AnnotationSession>,
+      options?: MarkdownFormatOptions,
+    ): Record<string, unknown>;
   };
   readonly images: OutputImageHelpers;
   /** Reference images of the selected items. Masks do not apply: the user supplied them. */

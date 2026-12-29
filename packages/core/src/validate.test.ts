@@ -4,7 +4,9 @@ import { isSameCaptureOwnership } from './ownership.js';
 import type { AnnotationSession, EnvContext } from './types.js';
 import {
   assertBBoxPct,
+  assertEnrichment,
   assertPointPct,
+  assertShape,
   isEnvContext,
   parseEnvContext,
   validateSession,
@@ -196,5 +198,96 @@ describe('isSameCaptureOwnership', () => {
   it('never matches incomplete records', () => {
     const partial = { ...base, documentId: undefined as unknown as string };
     expect(isSameCaptureOwnership(partial, partial)).toBe(false);
+  });
+});
+
+describe('arrow shapes, extended DomMatch and toDom validation', () => {
+  it('validates arrow shapes and bend bounds [-50, 50]', () => {
+    expect(() =>
+      assertShape({ kind: 'arrow', fromPct: { x: 0, y: 0 }, toPct: { x: 100, y: 100 } }),
+    ).not.toThrow();
+    expect(() =>
+      assertShape({ kind: 'arrow', fromPct: { x: 10, y: 20 }, toPct: { x: 80, y: 60 }, bend: -50 }),
+    ).not.toThrow();
+    expect(() =>
+      assertShape({ kind: 'arrow', fromPct: { x: 10, y: 20 }, toPct: { x: 80, y: 60 }, bend: 50 }),
+    ).not.toThrow();
+
+    expect(() =>
+      assertShape({ kind: 'arrow', fromPct: { x: 10, y: 20 }, toPct: { x: 80, y: 60 }, bend: 51 }),
+    ).toThrow(/shape\.bend/);
+    expect(() =>
+      assertShape({ kind: 'arrow', fromPct: { x: 10, y: 20 }, toPct: { x: 80, y: 60 }, bend: -50.1 }),
+    ).toThrow(/shape\.bend/);
+    expect(() =>
+      assertShape({ kind: 'arrow', fromPct: { x: -1, y: 20 }, toPct: { x: 80, y: 60 } }),
+    ).toThrow(/shape\.fromPct\.x/);
+    expect(() => assertShape({ kind: 'circle' })).toThrow(/must be one of pin, box, arrow/);
+  });
+
+  it('validates textTruncated, interactiveState, source.{propKeys,safeProps} and toDom', () => {
+    const match = {
+      tagName: 'button',
+      cssSelector: 'button.primary',
+      confidence: 'high' as const,
+      textSnippet: 'Save',
+      textTruncated: true,
+      interactiveState: {
+        disabled: false,
+        checked: 'mixed' as const,
+        pressed: true,
+        expanded: false,
+        selected: false,
+        invalid: false,
+        required: true,
+        readonly: false,
+      },
+      source: {
+        framework: 'react' as const,
+        componentStack: ['App', 'SaveButton'],
+        propKeys: ['variant', 'size', 'disabled'],
+        safeProps: { variant: 'primary', size: 2, disabled: false },
+      },
+    };
+    const validEnrichment = {
+      dom: { status: 'matched' as const, capturedAt: 1, matches: [match] },
+      toDom: { status: 'matched' as const, capturedAt: 2, matches: [match] },
+    };
+    expect(() => assertEnrichment(validEnrichment)).not.toThrow();
+
+    const s = session();
+    s.items[0]!.shape = { kind: 'arrow', fromPct: { x: 10, y: 10 }, toPct: { x: 50, y: 50 }, bend: 10 };
+    s.items[0]!.enrichment = validEnrichment;
+    expect(issuesOf(s)).toEqual([]);
+
+    const bad = session();
+    bad.items[0]!.enrichment = {
+      dom: {
+        status: 'matched',
+        capturedAt: 1,
+        matches: [
+          {
+            ...match,
+            textTruncated: 'yes' as never,
+            interactiveState: { disabled: 'mixed', unknownFlag: true } as never,
+            source: {
+              ...match.source,
+              propKeys: ['ok', 42 as never],
+              safeProps: { badNum: NaN, badObj: {} as never },
+            },
+          },
+        ],
+      },
+      toDom: { status: 'invalid' } as never,
+    };
+    expect(issuesOf(bad)).toEqual([
+      'items[0].enrichment.dom.matches[0].textTruncated',
+      'items[0].enrichment.dom.matches[0].interactiveState.disabled',
+      'items[0].enrichment.dom.matches[0].interactiveState.unknownFlag',
+      'items[0].enrichment.dom.matches[0].source.propKeys[1]',
+      'items[0].enrichment.dom.matches[0].source.safeProps.badNum',
+      'items[0].enrichment.dom.matches[0].source.safeProps.badObj',
+      'items[0].enrichment.toDom.status',
+    ]);
   });
 });

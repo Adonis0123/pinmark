@@ -299,15 +299,24 @@ describe('enrichItem', () => {
       const make = (id: string, delay: number) =>
         enricher(id, async () => {
           await new Promise((r) => setTimeout(r, delay));
-          return { dom: { status: 'unavailable', reason: id } };
+          return {
+            dom: { status: 'unavailable', reason: id },
+            toDom: { status: 'unavailable', reason: `to-${id}` },
+          };
         });
       const host = await hostWith([make('first', firstDelay), make('second', secondDelay)]);
       const s = store();
       await host.enrichItem(s.request);
-      return s.enrichment()?.dom;
+      return { dom: s.enrichment()?.dom, toDom: s.enrichment()?.toDom };
     };
-    expect(await run(1, 20)).toMatchObject({ reason: 'first' });
-    expect(await run(20, 1)).toMatchObject({ reason: 'first' });
+    expect(await run(1, 20)).toEqual({
+      dom: { status: 'unavailable', reason: 'first' },
+      toDom: { status: 'unavailable', reason: 'to-first' },
+    });
+    expect(await run(20, 1)).toEqual({
+      dom: { status: 'unavailable', reason: 'first' },
+      toDom: { status: 'unavailable', reason: 'to-first' },
+    });
   });
 
   it('protects the session from mutation by plugins', async () => {
@@ -712,5 +721,40 @@ describe('output', () => {
     await expect(host.deliverOutput(prepared, { signal })).rejects.toThrow(OutputError);
     expect(deliver).not.toHaveBeenCalled();
     await expect(host.runOutput('out', newSession(), { itemIds: ['x'] })).rejects.toThrow(/x/);
+  });
+
+  it('wires helpers.text.formatSessionJson and redacts json payloads through the single exit', async () => {
+    const deliver = vi.fn<OutputPlugin<unknown>['deliver']>(async () => 'exported');
+    const jsonPlugin = output(
+      async (s, { itemIds }, helpers) => ({
+        kind: 'json',
+        data: helpers.text.formatSessionJson(s, { itemIds }),
+        filename: 'pinmark-annotations.json',
+      }),
+      deliver,
+    );
+    const host = await hostWith([jsonPlugin]);
+    const base = createSession({ scopeKey: 'demo', frame: frame() });
+    const s = addItem(base, {
+      shape: { kind: 'arrow', fromPct: { x: 10, y: 20 }, toPct: { x: 50, y: 60 }, bend: 10 },
+      comment: 'contact user@example.com',
+    });
+    const prepared = await host.prepareOutput('out', s);
+    expect(prepared.payload).toMatchObject({
+      kind: 'json',
+      filename: 'pinmark-annotations.json',
+      data: {
+        version: 1,
+        sessionId: s.id,
+        annotations: [
+          {
+            seq: 1,
+            comment: 'contact user@example.com',
+          },
+        ],
+      },
+    });
+    expect(await host.deliverOutput(prepared)).toBe('exported');
+    expect(deliver).toHaveBeenCalledWith(prepared.payload, { signal: expect.any(AbortSignal) });
   });
 });

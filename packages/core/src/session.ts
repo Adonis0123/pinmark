@@ -324,6 +324,7 @@ export function applyEnrichment(
 
   const enrichment = { ...item.enrichment };
   if (patch.dom) enrichment.dom = patch.dom;
+  if (patch.toDom) enrichment.toDom = patch.toDom;
   if (patch.cropAsset) enrichment.cropAsset = patch.cropAsset;
   if (patch.extras) {
     const { [pluginId]: own, ...foreign } = patch.extras;

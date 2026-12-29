@@ -74,6 +74,36 @@ function renderPayload(payload: OutputPayload, track: Track, strings: Strings): 
         ...attached,
         h('pre', {}, JSON.stringify(payload.metadata, null, 2)),
       ];
+    case 'json': {
+      const formatted = JSON.stringify(payload.data, null, 2);
+      const bytes = new TextEncoder().encode(formatted).byteLength;
+      const size =
+        strings.language === 'zh'
+          ? bytes < 1024
+            ? `${bytes} 字节`
+            : `${(bytes / 1024).toFixed(1)} 千字节`
+          : bytes < 1024
+            ? `${bytes} B`
+            : `${(bytes / 1024).toFixed(1)} KB`;
+      const count = Array.isArray(payload.data.annotations)
+        ? payload.data.annotations.length
+        : null;
+      const parts = [
+        payload.filename,
+        ...(count !== null
+          ? [
+              strings.language === 'zh'
+                ? `${count} 条标注`
+                : `${count} ${count === 1 ? 'annotation' : 'annotations'}`,
+            ]
+          : []),
+        size,
+      ];
+      return [
+        h('p', { class: 'left-out json-summary' }, parts.join(' · ')),
+        h('pre', { class: 'json-preview' }, formatted),
+      ];
+    }
   }
 }
 
@@ -256,7 +286,7 @@ export function createSendPreview(options: {
         const caption = picture.numbered ? own.numbered : own.image;
         next = { picture, figure: showPicture(picture.blob, caption, track), text: null };
         content.unshift(h('p', { class: 'left-out' }, own.textFirst), next.figure);
-      } else if (!hasImage(outgoing)) {
+      } else if (!hasImage(outgoing) && outgoing.kind !== 'json') {
         const isLinked = session.frames[0]?.asset.kind === 'url';
         const problem = chosen()?.imageProblem?.();
         const lost = outOfReach(problem, strings);

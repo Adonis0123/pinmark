@@ -1,5 +1,5 @@
 import { assertShape } from '@ua/core';
-import type { AnnotationShape, DomEnrichment, Point, Rect } from '@ua/core';
+import type { AnnotationShape, ArrowShape, DomEnrichment, Point, Rect } from '@ua/core';
 import { sanitizeElementSource } from '../source/sanitize.js';
 import { describeLive, describeRecorded, recordedSelector } from './describe.js';
 import { chooseTarget, layersAt, mayCover, withAllHittable } from './layers.js';
@@ -59,12 +59,17 @@ type NodeState = 'same' | 'changed' | 'gone';
 const RANK = { detached: 0, stale: 1, low: 2, high: 3 } as const;
 const rankOf = (hit: Hit) => RANK[hit.kind === 'detached' ? 'detached' : hit.confidence];
 
+function toSurfacePoint(pct: { x: number; y: number }, surface: Rect): Point {
+  return {
+    x: surface.x + (surface.w * pct.x) / 100,
+    y: surface.y + (surface.h * pct.y) / 100,
+  };
+}
+
 function samplePoints(shape: AnnotationShape, surface: Rect): Point[] {
-  const at = (x: number, y: number): Point => ({
-    x: surface.x + (surface.w * x) / 100,
-    y: surface.y + (surface.h * y) / 100,
-  });
+  const at = (x: number, y: number): Point => toSurfacePoint({ x, y }, surface);
   if (shape.kind === 'pin') return [at(shape.pointPct.x, shape.pointPct.y)];
+  if (shape.kind === 'arrow') return [at(shape.fromPct.x, shape.fromPct.y)];
   const { x, y, w, h } = shape.bboxPct;
   const [near, far] = [CORNER_INSET, 1 - CORNER_INSET];
   return [
@@ -393,10 +398,53 @@ async function readSource(
   }
 }
 
+async function resolvePointSets(
+  pointSets: readonly (readonly Point[])[],
+  snapshot: DomSnapshot,
+  options: ResolveDomOptions,
+): Promise<DomEnrichment[]> {
+  const { document: doc = document, signal, locateSource } = options;
+  const { withOverlayHidden = (fn) => fn() } = options;
+  const allPoints = pointSets.flat();
+  const shownNow = () => shownAt(allPoints, snapshot, doc);
+  const shownWithOverlay = shownNow();
+  const outcomes = await withOverlayHidden(() => {
+    const reader = new ElementReader();
+    const shownWithout = shownNow();
+    const overlay = [...shownWithOverlay].filter((index) => !shownWithout.has(index));
+    const hitTest = createHitTester(snapshot, doc, reader, new Set(overlay));
+    const targetSets = pointSets.map((points) =>
+      points.map((point) => ({
+        point,
+        clickable: deepElementsFromPoint(doc, point).map(outermostSvg),
+      })),
+    );
+    const sampleSets = withAllHittable(doc, shadowRootsOf(snapshot, doc), () =>
+      targetSets.map((targets) =>
+        targets.map(({ point, clickable }) => ({ point, hit: hitTest(point, clickable) })),
+      ),
+    );
+    return sampleSets.map((samples) => describeHit(majority(samples, snapshot), snapshot, reader));
+  });
+  signal?.throwIfAborted();
+  if (!locateSource) return outcomes.map(({ result }) => result);
+  const enriched = await Promise.all(
+    outcomes.map(async ({ result, element }) => {
+      if (!element || result.status !== 'matched') return result;
+      const source = await readSource(element, locateSource);
+      if (!source) return result;
+      const [match, ...others] = result.matches;
+      return { ...result, matches: [{ ...match!, source }, ...others] };
+    }),
+  );
+  signal?.throwIfAborted();
+  return enriched;
+}
+
 /**
- * Names the element under a pin or box and says how far to trust it. The live page is compared with
- * the snapshot, and data of an element that was not in the screenshot is never returned as a match
- * for it. The result is plain JSON.
+ * Names the element under a pin, box or arrow start and says how far to trust it. The live page is
+ * compared with the snapshot, and data of an element that was not in the screenshot is never
+ * returned as a match for it. The result is plain JSON.
  *
  * `high` means that the element, or a part of it, is what is seen at that point. Where the topmost
  * visible layer is not what a click would hit, or the paint order is unknown, both are returned with
@@ -407,33 +455,29 @@ export async function resolveDomAt(
   snapshot: DomSnapshot,
   options: ResolveDomOptions = {},
 ): Promise<DomEnrichment> {
-  const { document: doc = document, signal, locateSource } = options;
-  const { withOverlayHidden = (fn) => fn() } = options;
   assertShape(shape);
-  signal?.throwIfAborted();
+  options.signal?.throwIfAborted();
   const surface = options.surfaceRect ?? { x: 0, y: 0, ...snapshot.viewport };
-  const points = samplePoints(shape, surface);
-  const shownNow = () => shownAt(points, snapshot, doc);
-  const shownWithOverlay = shownNow();
-  const { result, element } = await withOverlayHidden(() => {
-    const reader = new ElementReader();
-    const shownWithout = shownNow();
-    const overlay = [...shownWithOverlay].filter((index) => !shownWithout.has(index));
-    const hitTest = createHitTester(snapshot, doc, reader, new Set(overlay));
-    const targets = points.map((point) => ({
-      point,
-      clickable: deepElementsFromPoint(doc, point).map(outermostSvg),
-    }));
-    const samples = withAllHittable(doc, shadowRootsOf(snapshot, doc), () =>
-      targets.map(({ point, clickable }) => ({ point, hit: hitTest(point, clickable) })),
-    );
-    return describeHit(majority(samples, snapshot), snapshot, reader);
-  });
-  signal?.throwIfAborted();
-  if (!locateSource || !element || result.status !== 'matched') return result;
-  const source = await readSource(element, locateSource);
-  signal?.throwIfAborted();
-  if (!source) return result;
-  const [match, ...others] = result.matches;
-  return { ...result, matches: [{ ...match!, source }, ...others] };
+  const [result] = await resolvePointSets([samplePoints(shape, surface)], snapshot, options);
+  return result!;
+}
+
+/**
+ * Resolves both endpoints of an arrow (`fromPct` as `dom`, `toPct` as `toDom`) in a single
+ * overlay-hidden hit-test pass.
+ */
+export async function resolveArrowEnds(
+  shape: ArrowShape,
+  snapshot: DomSnapshot,
+  options: ResolveDomOptions = {},
+): Promise<{ dom: DomEnrichment; toDom: DomEnrichment }> {
+  assertShape(shape);
+  options.signal?.throwIfAborted();
+  const surface = options.surfaceRect ?? { x: 0, y: 0, ...snapshot.viewport };
+  const [dom, toDom] = await resolvePointSets(
+    [[toSurfacePoint(shape.fromPct, surface)], [toSurfacePoint(shape.toPct, surface)]],
+    snapshot,
+    options,
+  );
+  return { dom: dom!, toDom: toDom! };
 }

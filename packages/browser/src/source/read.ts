@@ -1,9 +1,25 @@
+import {
+  isSafePropKey,
+  MAX_PROP_KEYS,
+  SAFE_PROP_ALLOWLIST,
+  sanitizeSafePropValue,
+} from './sanitize.js';
 import type { RawElementSource } from './sanitize.js';
+
+export type ReadSourceOptions = {
+  /**
+   * Opt-in best-effort component hints for production React builds (where `_debugOwner` is absent):
+   * keeps readable non-minified component names (length >= 3) plus sanitized `propKeys` and
+   * allowlisted primitive `safeProps`.
+   */
+  allowProdReact?: boolean;
+};
 
 type Rec = Record<string, unknown>;
 
 const MAX_DEPTH = 200;
 const SOURCE_FILE = /\.(?:tsx|jsx|[cm]?ts|vue|svelte)$/;
+const READABLE_PASCAL_NAME = /^[A-Z][A-Za-z0-9_$]{2,}$/;
 
 const isRec = (value: unknown): value is Rec =>
   (typeof value === 'object' && value !== null) || typeof value === 'function';
@@ -63,23 +79,74 @@ function reactName(type: unknown): string | undefined {
   return str(type.displayName) ?? str(type.name) ?? reactName(type.type ?? type.render);
 }
 
-function readReact(element: Element): RawElementSource | undefined {
+/** Keeps explicit displayNames (>= 3 chars) or non-minified PascalCase function names (>= 3 chars). */
+function reactProdName(type: unknown): string | undefined {
+  if (!isRec(type)) return undefined;
+  const display = str(type.displayName);
+  if (display !== undefined && display.length >= 3) return display;
+  const fnName = str(type.name);
+  if (fnName !== undefined && READABLE_PASCAL_NAME.test(fnName)) return fnName;
+  return reactProdName(type.type ?? type.render);
+}
+
+function readProdProps(memoizedProps: unknown): {
+  propKeys?: string[];
+  safeProps?: Record<string, string | number | boolean>;
+} {
+  if (!isRec(memoizedProps) || Array.isArray(memoizedProps)) return {};
+  const keys = Object.keys(memoizedProps);
+  const propKeys: string[] = [];
+  const safeEntries: Array<[string, string | number | boolean]> = [];
+  for (const key of keys) {
+    if (propKeys.length < MAX_PROP_KEYS && isSafePropKey(key)) {
+      propKeys.push(key);
+    }
+    if (SAFE_PROP_ALLOWLIST.has(key)) {
+      try {
+        const safe = sanitizeSafePropValue(memoizedProps[key]);
+        if (safe !== undefined) safeEntries.push([key, safe]);
+      } catch {
+        // Skip hostile getters.
+      }
+    }
+  }
+  return {
+    ...(propKeys.length > 0 && { propKeys }),
+    ...(safeEntries.length > 0 && { safeProps: Object.fromEntries(safeEntries) }),
+  };
+}
+
+function readReact(element: Element, options?: ReadSourceOptions): RawElementSource | undefined {
   const fiber = closest(element, (e) => {
     const key = Object.keys(e).find((k) => /^__react(?:Fiber|InternalInstance)\$/.test(k));
     return key === undefined ? undefined : e[key];
   });
-  // Production builds have no debug fields, and their minified names would be noise.
-  if (!isRec(fiber) || !('_debugOwner' in fiber)) return undefined;
-  let found: Location | undefined;
-  const componentStack: string[] = [];
-  for (const node of chain(fiber, (n) => n.return)) {
-    const { _debugSource: source, _debugStack: stack, type } = node;
-    if (isRec(source)) found ??= location(source.fileName, source.lineNumber, source.columnNumber);
-    if (isRec(stack)) found ??= fileFromStack(stack.stack);
-    const name = reactName(type);
-    if (name !== undefined) componentStack.push(name);
+  if (!isRec(fiber)) return undefined;
+  if ('_debugOwner' in fiber) {
+    let found: Location | undefined;
+    const componentStack: string[] = [];
+    for (const node of chain(fiber, (n) => n.return)) {
+      const { _debugSource: source, _debugStack: stack, type } = node;
+      if (isRec(source)) found ??= location(source.fileName, source.lineNumber, source.columnNumber);
+      if (isRec(stack)) found ??= fileFromStack(stack.stack);
+      const name = reactName(type);
+      if (name !== undefined) componentStack.push(name);
+    }
+    return { framework: 'react', ...found, componentStack };
   }
-  return { framework: 'react', ...found, componentStack };
+  // Production builds have no debug fields; only inspect when explicitly opted in.
+  if (options?.allowProdReact !== true) return undefined;
+  const componentStack: string[] = [];
+  let props: { propKeys?: string[]; safeProps?: Record<string, string | number | boolean> } | undefined;
+  for (const node of chain(fiber, (n) => n.return)) {
+    const name = reactProdName(node.type);
+    if (name !== undefined) {
+      componentStack.push(name);
+      props ??= readProdProps(node.memoizedProps);
+    }
+  }
+  if (componentStack.length === 0) return undefined;
+  return { framework: 'react', componentStack, ...props };
 }
 
 function readVue(element: Element): RawElementSource | undefined {
@@ -121,8 +188,11 @@ function readSvelte(element: Element): RawElementSource | undefined {
  * these fields. Pass the result through `sanitizeElementSource`; `resolveDomAt` does that for its
  * `locateSource` option.
  */
-export function readElementSource(element: Element): RawElementSource | null {
-  for (const read of [readSvelte, readVue, readReact]) {
+export function readElementSource(
+  element: Element,
+  options?: ReadSourceOptions,
+): RawElementSource | null {
+  for (const read of [readSvelte, readVue, (el: Element) => readReact(el, options)]) {
     try {
       const source = read(element);
       if (source) return source;

@@ -17,7 +17,7 @@ export const TRAY_CSS = `
 }
 .thumb { position: relative; flex: none; width: var(--thumb); height: var(--thumb); }
 .thumb button { margin: 0; padding: 0; border: 0; background: none; cursor: pointer; -webkit-tap-highlight-color: transparent; }
-.thumb .thumb-open { display: block; width: 100%; height: 100%; border-radius: 10px; background: #e6e6e6; cursor: zoom-in; }
+.thumb .thumb-open { display: block; width: 100%; height: 100%; border-radius: 10px; background: var(--surface-subtle, var(--pinmark-surface-subtle, #e6e6e6)); cursor: zoom-in; }
 .thumb img {
   display: block;
   width: 100%;
@@ -37,7 +37,7 @@ export const TRAY_CSS = `
   width: 20px;
   height: 20px;
   border: 2.5px solid rgb(255 255 255 / 0.55);
-  border-top-color: #2563eb;
+  border-top-color: var(--blue, var(--pinmark-accent, #2563eb));
   border-radius: 50%;
   box-shadow: 0 0 0 4px rgb(255 255 255 / 0.85);
   background: rgb(255 255 255 / 0.85);
@@ -59,14 +59,14 @@ export const TRAY_CSS = `
   color: #ffffff;
 }
 .thumb .thumb-remove:focus-visible { outline: none; }
-.thumb-remove:focus-visible::before { outline: 2px solid #2563eb; outline-offset: 2px; }
+.thumb-remove:focus-visible::before { outline: 2px solid var(--blue, var(--pinmark-accent, #2563eb)); outline-offset: 2px; }
 /* Smaller than the button, so that the target stays easy to hit. */
 .thumb-remove::before { content: ""; position: absolute; width: 20px; height: 20px; border-radius: 50%; background: rgb(0 0 0 / 0.66); }
 @media (hover: hover) and (pointer: fine) { .thumb-remove:hover::before { background: #000000; } }
 .thumb-remove .icon { position: relative; display: inline-flex; }
 .thumb-remove svg { width: 13px; height: 13px; stroke-width: 2.2; }
-.tray-note { margin: 0; padding: 4px 8px 4px 6px; color: #6b6b6b; font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
-.tray-note[data-tone="error"] { color: #c62828; }
+.tray-note { margin: 0; padding: 4px 8px 4px 6px; color: var(--muted, var(--pinmark-muted, #6b6b6b)); font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
+.tray-note[data-tone="error"] { color: var(--danger, var(--pinmark-danger, #c62828)); }
 .tray-note > span { display: block; }
 .tray-note > span + span { margin-top: 4px; }
 /* data-room on the composer: there is no room for all of it. */
@@ -86,9 +86,9 @@ export const TRAY_CSS = `
 .image-view { max-width: none; max-height: none; width: 100vw; height: 100dvh; margin: 0; padding: 20px; border: 0; background: none; overflow: hidden; }
 .image-view[open] { display: grid; place-items: center; }
 .image-view::backdrop { background: rgb(0 0 0 / 0.72); }
-.image-view img { max-width: 100%; max-height: calc(100dvh - 40px); min-height: 0; border-radius: 10px; background: #ffffff; }
-.image-view button { position: absolute; top: 16px; right: 16px; display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%; background: #ffffff; color: #0d0d0d; cursor: pointer; }
-@media (hover: hover) and (pointer: fine) { .image-view button:hover { background: #ececec; } }
+.image-view img { max-width: 100%; max-height: calc(100dvh - 40px); min-height: 0; border-radius: 10px; background: var(--surface, var(--pinmark-surface, #ffffff)); }
+.image-view button { position: absolute; top: 16px; right: 16px; display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%; background: var(--surface, var(--pinmark-surface, #ffffff)); color: var(--ink, var(--pinmark-ink, #0d0d0d)); cursor: pointer; }
+@media (hover: hover) and (pointer: fine) { .image-view button:hover { background: var(--hover, var(--pinmark-hover, #ececec)); } }
 @media (pointer: coarse) {
   .thumbs { --thumb: 76px; --remove: 44px; gap: 6px; padding: 10px 10px 4px 6px; }
   /* No farther out than the gap, or the next image would cover its edge. */

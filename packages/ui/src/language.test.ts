@@ -5,7 +5,22 @@ import type { AnnotatorHandle, MountAnnotatorOptions } from './index.js';
 import { mountAnnotator, mountAnnotatorStatus, stringsFor } from './index.js';
 
 /** Names of products, formats and keys. They read the same in Chinese. */
-const NAMES = ['AI', 'Markdown', 'PNG', 'JPEG', 'WebP', 'GIF', 'MB', 'Ctrl', 'Enter', 'V'];
+const NAMES = [
+  'AI',
+  'Markdown',
+  'PNG',
+  'JPEG',
+  'WebP',
+  'GIF',
+  'MB',
+  'Ctrl',
+  'Enter',
+  'V',
+  'JSON',
+  'DOM',
+  'ARIA',
+  'ID',
+];
 const USER_TEXT = '把沙发换成绿色';
 
 /** Latin words that are left in a text once the names are gone. */
@@ -260,5 +275,25 @@ describe('the table', () => {
   it('uses full-width punctuation between Chinese characters', () => {
     const all = leaves(stringsFor('zh'), 'zh');
     expect(all.filter(([, words]) => /[\u4e00-\u9fff][,.:;?!()]/.test(words))).toEqual([]);
+  });
+
+  it('keeps en and zh keys in 1:1 parity across Wave 2 and Wave 3 strings', () => {
+    const en = stringsFor('en');
+    const zh = stringsFor('zh');
+    const enPaths = leaves({ ...en, language: '', locale: '' }, 't').map(([path]) => path);
+    const zhPaths = leaves({ ...zh, language: '', locale: '' }, 't').map(([path]) => path);
+    expect(zhPaths).toEqual(enPaths);
+
+    expect(en.retake.captureNow).toBe('Capture now');
+    expect(en.retake.delay5s).toBe('5s delay');
+    expect(en.retake.pressSpace).toBe('Press Space to capture');
+    expect(en.inspector.title).toBe('Dev info');
+    expect(en.inspector.empty).toBe('No details captured');
+    expect(en.menu.copyJson).toBe('Copy JSON');
+    expect(en.menu.downloadJson).toBe('Download JSON');
+    expect(en.notices.jsonCopied).toBe('JSON copied');
+    expect(en.notices.jsonDownloaded).toBe('JSON downloaded');
+    expect(zh.retake.countdown(5)).toBe('5 秒');
+    expect(en.retake.countdown(5)).toBe('5s');
   });
 });

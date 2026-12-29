@@ -21,14 +21,17 @@ export {
   REDACTED,
   redactData,
   redactOutputPayload,
+  redactText,
   resolveRedactionRules,
 } from './redact.js';
 export type { RedactionLedger, RedactionPolicy, RedactionRules } from './redact.js';
 export {
+  DEFAULT_MAX_MARKDOWN_BYTES,
   findEnvContext,
   formatAnnotatedMarkdown,
   formatEnvironment,
   formatImageEditPrompt,
+  formatSessionJson,
   IMAGE_EDIT_PREAMBLE,
   selectItems,
 } from './formatters.js';

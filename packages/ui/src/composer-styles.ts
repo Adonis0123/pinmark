@@ -1,16 +1,24 @@
 /**
  * Works in any root, also without the rest of the layer. Set the `--composer-*` properties on the
  * element to change colours or `--composer-text` for the height at which the text starts to scroll.
+ * Inside `<pinmark-annotator>`, tokens inherit from `--pinmark-*` and light/dark themes while
+ * preserving explicit `--composer-*` overrides.
  * With a `max-height` on the element the text gives way to what is below it, down to three lines.
  */
 export const COMPOSER_CSS = `
 .composer {
-  --accent: var(--composer-accent, #2563eb);
-  --accent-hover: var(--composer-accent-hover, #1d4ed8);
-  --accent-press: var(--composer-accent-press, #1e40af);
-  --accent-idle: var(--composer-accent-idle, #a9c4f5);
-  --note-muted: var(--composer-muted, #6b6b6b);
-  --note-danger: var(--composer-danger, #c62828);
+  --accent: var(--composer-accent, var(--blue, var(--pinmark-accent, #2563eb)));
+  --accent-hover: var(--composer-accent-hover, var(--blue-hover, var(--pinmark-accent-hover, #1d4ed8)));
+  --accent-press: var(--composer-accent-press, var(--blue-press, var(--pinmark-accent-press, #1e40af)));
+  --accent-idle: var(--composer-accent-idle, var(--blue-idle, var(--pinmark-accent-idle, #a9c4f5)));
+  --note-surface: var(--composer-surface, var(--surface, var(--pinmark-surface, #ffffff)));
+  --note-ink: var(--composer-ink, var(--ink, var(--pinmark-ink, #0d0d0d)));
+  --note-muted: var(--composer-muted, var(--muted, var(--pinmark-muted, #6b6b6b)));
+  --note-hover: var(--composer-hover, var(--hover, var(--pinmark-hover, #f2f2f2)));
+  --note-press: var(--composer-press, var(--press, var(--pinmark-press, #e6e6e6)));
+  --note-danger: var(--composer-danger, var(--danger, var(--pinmark-danger, #c62828)));
+  --note-shadow: var(--composer-shadow, var(--float, var(--pinmark-shadow, 0 0 1px rgb(0 0 0 / 0.22), 0 4px 16px rgb(0 0 0 / 0.1))));
+  --note-drop: var(--composer-drop, var(--blue-tint, var(--pinmark-accent-tint, #e6eefe)));
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
@@ -18,9 +26,9 @@ export const COMPOSER_CSS = `
   max-width: 100%;
   padding: 6px;
   border-radius: 14px;
-  background: #ffffff;
-  color: #0d0d0d;
-  box-shadow: 0 0 1px rgb(0 0 0 / 0.22), 0 4px 16px rgb(0 0 0 / 0.1);
+  background: var(--note-surface);
+  color: var(--note-ink);
+  box-shadow: var(--note-shadow);
   font: 400 14px/20px ui-sans-serif, -apple-system, system-ui, "Segoe UI", Helvetica, Arial, sans-serif;
   text-align: start;
   pointer-events: auto;
@@ -43,7 +51,7 @@ export const COMPOSER_CSS = `
   box-sizing: border-box;
   border: 2px dashed var(--accent);
   border-radius: inherit;
-  background: var(--composer-drop, #e6eefe);
+  background: var(--note-drop);
   color: var(--accent-hover);
   font-weight: 600;
   pointer-events: none;
@@ -97,9 +105,9 @@ export const COMPOSER_CSS = `
   -webkit-tap-highlight-color: transparent;
 }
 .composer :is(button, a):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.composer .composer-tool { border-radius: 9px; background: none; color: #5d5d5d; }
-@media (hover: hover) and (pointer: fine) { .composer .composer-tool:hover { background: #f2f2f2; color: #0d0d0d; } }
-.composer .composer-tool:active { background: #e6e6e6; }
+.composer .composer-tool { border-radius: 9px; background: none; color: var(--note-muted); }
+@media (hover: hover) and (pointer: fine) { .composer .composer-tool:hover { background: var(--note-hover); color: var(--note-ink); } }
+.composer .composer-tool:active { background: var(--note-press); }
 /* Tab reaches it before the trailing controls, the eye finds it in the corner. */
 .composer .composer-submit { order: 1; border-radius: 50%; background: var(--accent); color: #ffffff; }
 @media (hover: hover) and (pointer: fine) { .composer .composer-submit:hover { background: var(--accent-hover); } }

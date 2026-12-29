@@ -1,4 +1,6 @@
-import type { Point, Rect } from '@ua/core';
+import { redactText } from '@ua/core';
+import type { InteractiveState, Point, Rect } from '@ua/core';
+import { isPrivateElement } from './privacy-predicates.js';
 import {
   isCollapsed,
   isEmptyClip,
@@ -22,8 +24,31 @@ import {
 export const MAX_TEXT = 120;
 /** Longest `testId`, `role` and `ariaLabel`. */
 export const MAX_ATTRIBUTE = 120;
+/** Raw text collected before running `redactText` and truncating to `MAX_TEXT`/`MAX_ATTRIBUTE`. */
+export const RAW_TEXT_LIMIT = 512;
 /** Nodes visited per element when collecting text. */
 const TEXT_NODE_BUDGET = 400;
+
+/** Input types whose `.value` is a static caption or choice rather than typed user data. */
+const NON_TEXT_INPUT_TYPES = new Set([
+  'button',
+  'submit',
+  'reset',
+  'image',
+  'checkbox',
+  'radio',
+  'hidden',
+]);
+
+const DISABLEABLE_TAGS = new Set([
+  'button',
+  'input',
+  'select',
+  'textarea',
+  'fieldset',
+  'optgroup',
+  'option',
+]);
 
 export const TEST_ID_ATTRIBUTES = [
   'data-testid',
@@ -81,6 +106,10 @@ export type ElementFacts = {
   ariaLabel?: string;
   /** Visible text, at most 120 characters. Empty for private content. */
   text: string;
+  /** True when the visible text exceeded `MAX_TEXT` after redaction or hit collection limits. */
+  textTruncated?: true;
+  /** Non-empty interactive state flags read from native properties and ARIA attributes. */
+  interactiveState?: InteractiveState;
   /**
    * Detects reuse of the element for other content. Whole visible text when short, otherwise only
    * the element's own text, so that a ticking clock does not invalidate the page wrapper.
@@ -179,9 +208,109 @@ function hasPaintedPseudo(element: Element): boolean {
   });
 }
 
+function isContentEditableElement(element: Element): boolean {
+  const value = element.getAttribute('contenteditable');
+  return value !== null && value.trim().toLowerCase() !== 'false';
+}
+
+function isEditableRichText(element: Element): boolean {
+  for (let e: Element | undefined = element; e; e = composedParent(e)?.element) {
+    const value = e.getAttribute('contenteditable');
+    if (value !== null) return value.trim().toLowerCase() !== 'false';
+  }
+  return false;
+}
+
+const normalizeForEcho = (text: string) => text.trim().replace(/\s+/g, ' ').toLowerCase();
+
+/**
+ * Drops `aria-label` when it repeats user-entered content from an editable control (e.g. a search
+ * box or rich-text editor mirroring its own value into `aria-label`). Never stores the value.
+ */
+function echoesValue(element: Element, rawAriaLabel: string): boolean {
+  let rawValue: string | undefined;
+  const tag = element.localName;
+  if (tag === 'input') {
+    const type = element.getAttribute('type')?.trim().toLowerCase() ?? '';
+    if (!NON_TEXT_INPUT_TYPES.has(type)) rawValue = (element as HTMLInputElement).value;
+  } else if (tag === 'textarea') {
+    rawValue = (element as HTMLTextAreaElement).value;
+  } else if (isEditableRichText(element)) {
+    rawValue = element.textContent ?? '';
+  }
+  if (rawValue === undefined) return false;
+  const normalizedValue = normalizeForEcho(rawValue);
+  if (normalizedValue.length < 3) return false;
+  const normalizedLabel = normalizeForEcho(rawAriaLabel);
+  return normalizedLabel === normalizedValue || normalizedLabel.includes(normalizedValue);
+}
+
+export function readInteractiveState(element: Element): InteractiveState | undefined {
+  const state: InteractiveState = {};
+  const tag = element.localName;
+  const ariaBool = (name: string): boolean | undefined => {
+    const value = element.getAttribute(name)?.trim().toLowerCase();
+    if (value === 'true') return true;
+    if (value === 'false') return false;
+    return undefined;
+  };
+  const ariaTri = (name: string): boolean | 'mixed' | undefined => {
+    const value = element.getAttribute(name)?.trim().toLowerCase();
+    if (value === 'true') return true;
+    if (value === 'false') return false;
+    if (value === 'mixed') return 'mixed';
+    return undefined;
+  };
+
+  const nativeDisabled =
+    DISABLEABLE_TAGS.has(tag) && Boolean((element as HTMLButtonElement).disabled);
+  if (nativeDisabled || element.hasAttribute('disabled') || ariaBool('aria-disabled') === true) {
+    state.disabled = true;
+  }
+
+  if (tag === 'input') {
+    const type = element.getAttribute('type')?.trim().toLowerCase();
+    if (type === 'checkbox' || type === 'radio') {
+      const input = element as HTMLInputElement;
+      if (type === 'checkbox' && (input.indeterminate || ariaTri('aria-checked') === 'mixed')) {
+        state.checked = 'mixed';
+      } else {
+        state.checked = Boolean(input.checked);
+      }
+    }
+  } else {
+    const checked = ariaTri('aria-checked');
+    if (checked !== undefined) state.checked = checked;
+  }
+
+  const expanded = ariaBool('aria-expanded');
+  if (expanded !== undefined) state.expanded = expanded;
+  else if (tag === 'details') state.expanded = element.hasAttribute('open');
+
+  const selected = ariaBool('aria-selected');
+  if (selected !== undefined) state.selected = selected;
+  else if (tag === 'option') state.selected = Boolean((element as HTMLOptionElement).selected);
+
+  const pressed = ariaTri('aria-pressed');
+  if (pressed !== undefined) state.pressed = pressed;
+
+  const ariaInvalid = element.getAttribute('aria-invalid')?.trim().toLowerCase();
+  if (ariaInvalid && ariaInvalid !== 'false') state.invalid = true;
+
+  if (element.hasAttribute('required') || ariaBool('aria-required') === true) {
+    state.required = true;
+  }
+
+  if (element.hasAttribute('readonly') || ariaBool('aria-readonly') === true) {
+    state.readonly = true;
+  }
+
+  return Object.keys(state).length > 0 ? state : undefined;
+}
+
 export function isPrivate(element: Element): boolean {
   for (let e: Element | undefined = element; e; e = composedParent(e)?.element) {
-    if (e.hasAttribute('data-private')) return true;
+    if (isPrivateElement(e)) return true;
   }
   return false;
 }
@@ -333,18 +462,32 @@ export class ElementReader {
     return !isInside || hasPaintedPseudo(element) || hidesContent(element) ? 'unsure' : null;
   }
 
-  /** One character over the limit is kept, so callers can tell that the text goes on. */
+  /** Collects raw visible text up to `RAW_TEXT_LIMIT` so callers can redact before truncating. */
   #visibleText(root: Element, options: { ownOnly: boolean }): { text: string; complete: boolean } {
+    if (isEditableRichText(root)) return { text: '', complete: true };
     let text = '';
     let budget = TEXT_NODE_BUDGET;
+    let hitLimit = false;
     const append = (part: string) => {
       const collapsed = part.replace(/\s+/g, ' ');
-      text += text === '' || text.endsWith(' ') ? collapsed.trimStart() : collapsed;
+      const next = text === '' || text.endsWith(' ') ? collapsed.trimStart() : collapsed;
+      if (next === '') return;
+      const remaining = RAW_TEXT_LIMIT + 1 - text.length;
+      if (remaining <= 0) {
+        hitLimit = true;
+        return;
+      }
+      if (next.length > remaining) {
+        text += next.slice(0, remaining);
+        hitLimit = true;
+      } else {
+        text += next;
+      }
     };
     const walk = (element: Element) => {
-      if (NO_TEXT.has(element.localName)) return;
+      if (NO_TEXT.has(element.localName) || isContentEditableElement(element)) return;
       const style = this.style(element);
-      if (!style.rendered || style.concealed || element.hasAttribute('data-private')) return;
+      if (!style.rendered || style.concealed || isPrivateElement(element)) return;
       if (this.#isVisuallyHidden(element)) return;
       if (!style.inline) append(' ');
       const isClosed = element.localName === 'details' && !element.hasAttribute('open');
@@ -352,7 +495,10 @@ export class ElementReader {
         ? [...element.children].filter((e) => e.localName === 'summary').slice(0, 1)
         : undefined;
       for (const child of style.skipsContent ? [] : (summary ?? renderedChildren(element))) {
-        if (text.length > MAX_TEXT + 1 || budget-- <= 0) break;
+        if (text.length > RAW_TEXT_LIMIT || budget-- <= 0) {
+          hitLimit = true;
+          break;
+        }
         if (child.nodeType === 3) {
           const isSeen = style.visible && !style.glyphless && !this.#isIndentedAway(child, element);
           if (isSeen) append(child.nodeValue ?? '');
@@ -362,7 +508,11 @@ export class ElementReader {
     };
     walk(root);
     text = text.trimEnd();
-    return { text, complete: text.length <= MAX_TEXT && budget >= 0 };
+    if (text.length > RAW_TEXT_LIMIT) {
+      text = shorten(text, RAW_TEXT_LIMIT);
+      hitLimit = true;
+    }
+    return { text, complete: !hitLimit && budget >= 0 };
   }
 
   facts(element: Element): ElementFacts {
@@ -376,14 +526,28 @@ export class ElementReader {
     const base = { ...(id && { id }), ...(testId && { testId }), ...(role && { role }) };
     if (isPrivate(element)) return { ...base, text: '', fingerprint: '', isPrivate: true };
 
-    const ariaLabel = attribute('aria-label');
-    const { text, complete } = this.#visibleText(element, { ownOnly: false });
-    const fingerprint = complete ? text : this.#visibleText(element, { ownOnly: true }).text;
+    const rawAria = element.getAttribute('aria-label')?.trim();
+    let ariaLabel: string | undefined;
+    if (rawAria && !echoesValue(element, rawAria)) {
+      const redactedAria = redactText(shorten(rawAria, RAW_TEXT_LIMIT));
+      if (redactedAria) ariaLabel = shorten(redactedAria, MAX_ATTRIBUTE);
+    }
+
+    const { text: rawText, complete } = this.#visibleText(element, { ownOnly: false });
+    const redactedText = rawText ? redactText(rawText) : '';
+    const textTruncated = redactedText.length > MAX_TEXT || !complete;
+    const text = shorten(redactedText, MAX_TEXT);
+    const fingerprint = !textTruncated
+      ? text
+      : shorten(redactText(this.#visibleText(element, { ownOnly: true }).text), MAX_TEXT);
+    const interactiveState = readInteractiveState(element);
     return {
       ...base,
       ...(ariaLabel && { ariaLabel }),
-      text: shorten(text, MAX_TEXT),
-      fingerprint: shorten(fingerprint, MAX_TEXT),
+      text,
+      ...(textTruncated && { textTruncated: true as const }),
+      ...(interactiveState && { interactiveState }),
+      fingerprint,
     };
   }
 }

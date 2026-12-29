@@ -1,3 +1,4 @@
+import { arrowDelta } from './geometry.js';
 import type { AnnotationItem, AnnotationShape } from './types.js';
 import { assertShape, PCT_EPSILON } from './validate.js';
 
@@ -15,10 +16,24 @@ export function formatPct(value: number): string {
   return `${Math.min(100, Math.round(Number(`${value}e1`)) / 10)}%`;
 }
 
+function formatSignedPct(value: number): string {
+  const mag = formatPct(Math.abs(value));
+  if (mag === '0%') return '0%';
+  return `${value < 0 ? '-' : '+'}${mag}`;
+}
+
 export function formatShape(shape: AnnotationShape): string {
   assertShape(shape);
   if (shape.kind === 'pin') {
     return `(x: ${formatPct(shape.pointPct.x)}, y: ${formatPct(shape.pointPct.y)})`;
+  }
+  if (shape.kind === 'arrow') {
+    const { fromPct, toPct, bend } = shape;
+    const { dx, dy, direction } = arrowDelta(shape);
+    const bendMag = bend !== undefined ? formatPct(Math.abs(bend)) : '0%';
+    const bendPart =
+      bend !== undefined && bendMag !== '0%' ? `, bend: ${bend < 0 ? '-' : ''}${bendMag}` : '';
+    return `(from x: ${formatPct(fromPct.x)}, y: ${formatPct(fromPct.y)} -> to x: ${formatPct(toPct.x)}, y: ${formatPct(toPct.y)}, Δx: ${formatSignedPct(dx)}, Δy: ${formatSignedPct(dy)}, dir: ${direction}${bendPart})`;
   }
   const { x, y, w, h } = shape.bboxPct;
   return `(x: ${formatPct(x)}, y: ${formatPct(y)}, w: ${formatPct(w)}, h: ${formatPct(h)})`;

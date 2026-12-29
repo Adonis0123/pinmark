@@ -7,10 +7,13 @@ import { mediaStage } from './layout.js';
 import type { LanguageOption } from './options.js';
 import { createShell } from './shell.js';
 import { stringsFor } from './strings.js';
+import type { ThemeOption } from './theme.js';
 
 export type AnnotatorStatusOptions = {
   /** `inline` shows the capsule only and leaves the page visible. */
   layout?: 'fullscreen' | 'inline';
+  /** Visual color theme. Default: `'light'`. */
+  theme?: ThemeOption;
   /** Expected image size, so that the placeholder sits where the image will appear. */
   mediaSize?: { w: number; h: number };
   /** Default: `auto`, the language of the browser. */
@@ -37,7 +40,11 @@ export function mountAnnotatorStatus(
   options: AnnotatorStatusOptions,
 ): AnnotatorStatusHandle {
   const mode = options.layout ?? 'fullscreen';
-  const { ui, host, signal, remove } = createShell(container, mode);
+  const { ui, host, signal, remove } = createShell(
+    container,
+    mode,
+    options.theme !== undefined ? { theme: options.theme } : undefined,
+  );
   const strings = stringsFor(options.language);
   ui.lang = strings.locale;
   const media = h('div', { class: 'media', 'data-state': 'loading', 'aria-hidden': 'true' });
@@ -80,6 +87,7 @@ export function mountAnnotatorStatus(
       if (event.key !== 'Escape' || !isEventFor(host, event)) return;
       event.preventDefault();
       event.stopImmediatePropagation();
+      if (event.repeat) return;
       options.onCancel();
     },
     { capture: true, signal },

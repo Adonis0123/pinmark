@@ -2,7 +2,7 @@ import { h, icon, iconButton, setAttr } from './dom.js';
 import { keyLabel } from './keys.js';
 import type { Strings } from './strings.js';
 
-export type Tool = 'annotate' | 'redact' | 'crop';
+export type Tool = 'annotate' | 'arrow' | 'redact' | 'crop';
 export type Notice = {
   tone: 'progress' | 'success' | 'error' | 'info';
   text: string;
@@ -21,17 +21,23 @@ export type CapsuleState = {
   sendLabel: string;
   sendTitle: string;
   menuOpen: boolean;
+  /** Whether the Dev Info inspector popover is currently open. */
+  inspectOpen?: boolean;
   /** Set while asking whether to throw annotations away. */
   confirm: string | null;
 };
 
 export type Capsule = {
   dock: HTMLElement;
-  /** Slot above the bar for the menu and notices. */
+  /** Slot above the bar for the menu, inspector and notices. */
   above: HTMLElement;
   exportButton: HTMLButtonElement;
+  inspectButton: HTMLButtonElement | null;
+  retakeButton: HTMLButtonElement | null;
   update(state: CapsuleState): void;
   notify(notice: Notice | null): void;
+  /** Moves focus into the Keep/Discard confirmation controls. */
+  focusConfirm(): void;
   /** Moves menu and notices up by this much, over a note that is docked above the bar. */
   lift(height: number): void;
   clamp(): void;
@@ -43,6 +49,8 @@ export function createCapsule(options: {
   signal: AbortSignal;
   strings: Strings;
   onTool(tool: Tool): void;
+  onRetake?: () => void;
+  onInspect?: () => void;
   onExport(): void;
   onSend(): void;
   onClose(): void;
@@ -59,7 +67,12 @@ export function createCapsule(options: {
     title: words.move,
   });
   const annotate = iconButton('comment', words.annotate);
+  const arrow = iconButton('arrow', words.arrow);
   const redact = iconButton('redact', words.blackOut);
+  const retakeButton = options.onRetake ? iconButton('camera', words.retake) : null;
+  const inspectButton = options.onInspect
+    ? iconButton('inspect', words.inspect, { 'aria-haspopup': 'dialog', 'aria-expanded': 'false' })
+    : null;
   const hint = h('span', { class: 'hint' });
   const paste = h('span', { class: 'keys' }, h('kbd', {}, keyLabel('V')), ` ${words.pasteImage}`);
   const exportButton = iconButton('export', words.export, { 'aria-haspopup': 'menu' });
@@ -68,7 +81,10 @@ export function createCapsule(options: {
   const keep = h('button', { type: 'button', class: 'btn' }, confirm.keep);
   const discard = h('button', { type: 'button', class: 'btn danger' }, confirm.discard);
   on(annotate, () => options.onTool('annotate'));
+  on(arrow, () => options.onTool('arrow'));
   on(redact, () => options.onTool('redact'));
+  if (retakeButton && options.onRetake) on(retakeButton, options.onRetake);
+  if (inspectButton && options.onInspect) on(inspectButton, options.onInspect);
   on(exportButton, options.onExport);
   on(send, options.onSend);
   on(close, options.onClose);
@@ -80,7 +96,21 @@ export function createCapsule(options: {
   const bar = h(
     'div',
     { class: 'capsule', role: 'toolbar', 'aria-label': words.name },
-    ...[grip, annotate, redact, hint, paste, exportButton, send, close, keep, discard],
+    ...[
+      grip,
+      annotate,
+      arrow,
+      redact,
+      retakeButton,
+      inspectButton,
+      hint,
+      paste,
+      exportButton,
+      send,
+      close,
+      keep,
+      discard,
+    ],
   );
   const dock = h('div', { class: 'dock' }, above, bar);
 
@@ -161,23 +191,43 @@ export function createCapsule(options: {
     dock,
     above,
     exportButton,
+    inspectButton,
+    retakeButton,
     notify,
+    focusConfirm: () => {
+      if (!keep.hidden) keep.focus({ preventScroll: true });
+    },
     lift: (height) => above.style.setProperty('--lift', `${height}px`),
     clamp: () => {
       if (offset.x !== 0 || offset.y !== 0) moveTo(offset);
     },
     update(state) {
       const asking = state.confirm !== null;
-      for (const el of [grip, annotate, redact, exportButton, send, close]) el.hidden = asking;
+      const regular = [
+        grip,
+        annotate,
+        arrow,
+        redact,
+        ...(retakeButton ? [retakeButton] : []),
+        ...(inspectButton ? [inspectButton] : []),
+        exportButton,
+        send,
+        close,
+      ];
+      for (const el of regular) el.hidden = asking;
       keep.hidden = discard.hidden = !asking;
       hint.textContent = state.confirm ?? state.hint;
       hint.dataset.longest = asking ? '' : longestHint;
       hint.title = hint.textContent;
       paste.hidden = asking || !state.offerPaste;
       setAttr(annotate, 'aria-pressed', String(state.tool === 'annotate'));
+      setAttr(arrow, 'aria-pressed', String(state.tool === 'arrow'));
       setAttr(redact, 'aria-pressed', String(state.tool === 'redact'));
+      if (inspectButton) setAttr(inspectButton, 'aria-expanded', String(Boolean(state.inspectOpen)));
       setAttr(exportButton, 'aria-expanded', String(state.menuOpen));
-      annotate.disabled = redact.disabled = exportButton.disabled = state.busy;
+      annotate.disabled = arrow.disabled = redact.disabled = exportButton.disabled = state.busy;
+      if (retakeButton) retakeButton.disabled = state.busy;
+      if (inspectButton) inspectButton.disabled = state.busy;
       send.disabled = state.busy || !state.canSend;
       send.textContent = state.sendLabel;
       send.title = words.withKey(state.sendTitle, keyLabel('Enter'));

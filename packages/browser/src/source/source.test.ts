@@ -84,6 +84,64 @@ describe('sanitizeElementSource', () => {
     };
     expect(sanitizeElementSource(trap)).toBeUndefined();
   });
+
+  it('validates, caps, and redacts propKeys and allowlisted safeProps', () => {
+    const manyKeys = [
+      'variant',
+      'size',
+      'variant', // duplicate
+      'authToken',
+      'apiKey',
+      'userPassword',
+      '__proto__',
+      'constructor',
+      'bad key',
+      ...Array.from({ length: 20 }, (_, i) => `prop${i}`),
+    ];
+    const safeProps: Record<string, unknown> = {
+      variant: 'primary',
+      size: 2,
+      disabled: true,
+      status: ['sk', 'live', '1234567890abcdef12345678'].join('_'), // secret -> dropped
+      color: '4532 0151 1283 0366', // Luhn card -> dropped
+      theme: 'x'.repeat(41), // too long -> dropped
+      align: 'bad\nvalue', // control char -> dropped
+      loading: Number.NaN, // non-finite -> dropped
+      open: { nested: true }, // non-primitive -> dropped
+      onClick: 'not-allowlisted', // not in SAFE_PROP_ALLOWLIST -> dropped
+    };
+    const sanitized = sanitizeElementSource({ ...raw, propKeys: manyKeys, safeProps });
+    expect(sanitized?.propKeys).toHaveLength(16);
+    expect(sanitized?.propKeys).toContain('variant');
+    expect(sanitized?.propKeys).not.toContain('authToken');
+    expect(sanitized?.propKeys).not.toContain('apiKey');
+    expect(sanitized?.propKeys).not.toContain('userPassword');
+    expect(sanitized?.propKeys).not.toContain('__proto__');
+    expect(sanitized?.propKeys).not.toContain('bad key');
+    expect(sanitized?.safeProps).toEqual({
+      variant: 'primary',
+      size: 2,
+      disabled: true,
+    });
+  });
+
+  it('omits empty propKeys and safeProps and survives throwing prop getters', () => {
+    const hostileSafeProps = {};
+    Object.defineProperty(hostileSafeProps, 'variant', {
+      enumerable: true,
+      get() {
+        throw new Error('boom');
+      },
+    });
+    const sanitized = sanitizeElementSource({
+      ...raw,
+      propKeys: ['secretToken', 'password'],
+      safeProps: hostileSafeProps,
+    });
+    expect(sanitized).toEqual(clean);
+    expect(sanitized).not.toHaveProperty('propKeys');
+    expect(sanitized).not.toHaveProperty('safeProps');
+  });
 });
 
 describe('readElementSource', () => {
@@ -149,8 +207,67 @@ Save@http://localhost:5173/src/Save.jsx:3:26`;
     });
   });
 
-  it('ignores production builds of React', () => {
+  it('ignores production builds of React by default', () => {
     expect(read({ __reactFiber$x1: { type: 'button', return: owner } })).toBeUndefined();
+  });
+
+  it('reads opted-in prod React hints, skipping minified names and filtering props', () => {
+    function a() {}
+    function Bt() {}
+    function helper() {}
+    function SaveButton() {}
+    const ForwardCard = { render: Object.assign(() => {}, { displayName: 'ActionCard' }) };
+
+    const cardFiber = {
+      type: ForwardCard,
+      memoizedProps: { theme: 'dark', variant: 'ghost' },
+      return: owner,
+    };
+    const saveFiber = {
+      type: SaveButton,
+      memoizedProps: {
+        variant: 'primary',
+        size: 'lg',
+        disabled: true,
+        open: false,
+        onClick: () => {},
+        authToken: 'secret',
+        apiKey: ['sk', 'live', '1234567890abcdef12345678'].join('_'),
+        label: 'not-allowlisted',
+        status: ['sk', 'live', '1234567890abcdef12345678'].join('_'),
+      },
+      return: { type: helper, return: { type: Bt, return: cardFiber } },
+    };
+    const hostFiber = {
+      type: 'button',
+      memoizedProps: { className: 'btn' },
+      return: { type: a, return: saveFiber },
+    };
+
+    const el = Object.assign(document.createElement('button'), { __reactFiber$prod: hostFiber });
+    expect(readElementSource(el)).toBeNull();
+
+    const rawProd = readElementSource(el, { allowProdReact: true });
+    expect(sanitizeElementSource(rawProd)).toEqual({
+      framework: 'react',
+      componentStack: ['SaveButton', 'ActionCard', 'App'],
+      propKeys: ['variant', 'size', 'disabled', 'open', 'onClick', 'label', 'status'],
+      safeProps: {
+        variant: 'primary',
+        size: 'lg',
+        disabled: true,
+        open: false,
+      },
+    });
+  });
+
+  it('returns null in prod React mode when every component name is minified', () => {
+    function a() {}
+    function xy() {}
+    const el = Object.assign(document.createElement('div'), {
+      __reactFiber$prod: { type: 'div', return: { type: a, return: { type: xy, return: null } } },
+    });
+    expect(readElementSource(el, { allowProdReact: true })).toBeNull();
   });
 
   it('ends on a circular chain', () => {

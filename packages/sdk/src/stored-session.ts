@@ -2,6 +2,7 @@ import type {
   AnnotationFrame,
   AnnotationItem,
   AnnotationSession,
+  DomEnrichment,
   EnricherPlugin,
   StoragePlugin,
 } from '@ua/core';
@@ -54,20 +55,24 @@ export type RestoreRules = {
   sourceLocation: boolean;
 };
 
+function filterDom(dom: DomEnrichment, sourceLocation: boolean): DomEnrichment {
+  return dom.status !== 'matched' || sourceLocation
+    ? dom
+    : { ...dom, matches: dom.matches.map(({ source: _source, ...match }) => match) };
+}
+
 /** What the plugins of now could have collected. The rest came from plugins switched off since. */
 function allowed(
-  { dom, extras }: AnnotationItem['enrichment'],
+  { dom, toDom, extras }: AnnotationItem['enrichment'],
   { enrichers, sourceLocation }: RestoreRules,
 ): AnnotationItem['enrichment'] {
   const mine = Object.entries(extras ?? {}).filter(([id]) => enrichers.some((one) => one.id === id));
   const next: AnnotationItem['enrichment'] = {};
   if (mine.length > 0) next.extras = Object.fromEntries(mine);
   const readsDom = enrichers.some(({ capabilities }) => capabilities?.includes('read:dom'));
-  if (!dom || !readsDom) return next;
-  const isOpen = dom.status !== 'matched' || sourceLocation;
-  next.dom = isOpen
-    ? dom
-    : { ...dom, matches: dom.matches.map(({ source: _source, ...match }) => match) };
+  if (!readsDom) return next;
+  if (dom) next.dom = filterDom(dom, sourceLocation);
+  if (toDom) next.toDom = filterDom(toDom, sourceLocation);
   return next;
 }
 

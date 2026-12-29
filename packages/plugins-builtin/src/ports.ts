@@ -1,11 +1,57 @@
 import type {
+  DiagnosticCollector,
+  DiagnosticEntryConsole,
+  DiagnosticEntryRequest,
+  SnapdomFn,
+} from '@ua/browser';
+import type {
   AnnotationShape,
+  ArrowShape,
   DomEnrichment,
   EnvContext,
   ImageAsset,
   StoragePlugin,
   Wordings,
 } from '@ua/core';
+
+/** Shape for `extras['console-errors'].entries`. */
+export type ConsoleErrorEntry = DiagnosticEntryConsole;
+
+/** Shape for `extras['failed-requests'].entries`. */
+export type FailedRequestEntry = DiagnosticEntryRequest;
+
+export type PageTargetObject = {
+  kind: 'page';
+  engine?: 'display-media' | 'snapdom';
+  document?: Document;
+  live?: boolean;
+};
+
+/** Full-page capture target: a `Document` or an explicit page capture descriptor. */
+export type PageTarget = Document | PageTargetObject;
+
+function isDocumentNode(value: unknown): value is Document {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    (value as Node).nodeType === 9 &&
+    'documentElement' in value
+  );
+}
+
+/** Type guard for `PageTarget` (`Document` or `{ kind: 'page', ... }`). */
+export function isPageTarget(target: unknown): target is PageTarget {
+  if (isDocumentNode(target)) return true;
+  if (typeof target !== 'object' || target === null || !('kind' in target)) return false;
+  if ((target as { kind: unknown }).kind !== 'page') return false;
+  const obj = target as { engine?: unknown; document?: unknown; live?: unknown };
+  if (obj.engine !== undefined && obj.engine !== 'display-media' && obj.engine !== 'snapdom') {
+    return false;
+  }
+  if (obj.document !== undefined && !isDocumentNode(obj.document)) return false;
+  if (obj.live !== undefined && typeof obj.live !== 'boolean') return false;
+  return true;
+}
 
 /**
  * The picture did not arrive although the site did not refuse it. The message is shown to the user.
@@ -52,8 +98,22 @@ export interface DomHitPort {
   prepare(target?: unknown): unknown;
   resolveAt(
     shape: AnnotationShape,
-    options: { snapshot: unknown; includeSource: boolean; signal: AbortSignal },
+    options: {
+      snapshot: unknown;
+      includeSource: boolean;
+      allowProdReact?: boolean;
+      signal: AbortSignal;
+    },
   ): Promise<DomEnrichment>;
+  resolveArrowEnds?(
+    shape: ArrowShape,
+    options: {
+      snapshot: unknown;
+      includeSource: boolean;
+      allowProdReact?: boolean;
+      signal: AbortSignal;
+    },
+  ): Promise<{ dom: DomEnrichment; toDom: DomEnrichment }>;
 }
 
 /** Persistent store with the same members as a core `StoragePlugin`, from the browser kernel. */
@@ -102,5 +162,15 @@ export type BuiltinPorts = {
   httpFetch?: typeof fetch;
   /** Read synchronously on deliver. Wins over the configured action of the plugin. */
   chooseAction?: (pluginId: string) => ClipboardAction | undefined;
+  /** Runtime-injected DOM snapshot engine for `page-screenshot-snapdom`. Never bundled. */
+  snapdom?: SnapdomFn;
+  /** Hides the annotator overlay during page capture and returns a restore callback. */
+  hideOverlay?: () => () => void;
+  /** Override for `navigator.mediaDevices.getDisplayMedia`. */
+  getDisplayMedia?: MediaDevices['getDisplayMedia'];
+  /** Optional external console error collector for `console-errors`. */
+  consoleCollector?: DiagnosticCollector<ConsoleErrorEntry>;
+  /** Optional external failed request collector for `failed-requests`. */
+  requestCollector?: DiagnosticCollector<FailedRequestEntry>;
   now?: () => number;
 };

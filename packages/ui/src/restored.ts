@@ -18,17 +18,25 @@ export function withoutUncollected(
   const readsDom = now.enrichers.some(({ capabilities }) => capabilities?.includes('read:dom'));
   let isChanged = false;
   const items = session.items.map((item): AnnotationItem => {
-    const { dom, extras, ...rest } = item.enrichment;
+    const { dom, toDom, extras, ...rest } = item.enrichment;
     const stored = Object.entries(extras ?? {});
     const kept = stored.filter(([id]) => ids.has(id));
     const keepsDom = dom !== undefined && readsDom;
-    if (kept.length === stored.length && keepsDom === (dom !== undefined)) return item;
+    const keepsToDom = toDom !== undefined && readsDom;
+    if (
+      kept.length === stored.length &&
+      keepsDom === (dom !== undefined) &&
+      keepsToDom === (toDom !== undefined)
+    ) {
+      return item;
+    }
     isChanged = true;
     return {
       ...item,
       enrichment: {
         ...rest,
         ...(keepsDom && { dom }),
+        ...(keepsToDom && { toDom }),
         ...(kept.length > 0 && { extras: Object.fromEntries(kept) }),
       },
     };

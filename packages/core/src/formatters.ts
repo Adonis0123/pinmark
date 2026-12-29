@@ -1,7 +1,8 @@
 import { listAttachments } from './attachments.js';
 import { PluginError } from './errors.js';
 import { fenceUntrusted } from './fence.js';
-import { formatItemLine } from './format.js';
+import { formatItemLine, formatShape } from './format.js';
+import { arrowBoundsPct } from './geometry.js';
 import type { RedactionRules } from './redact.js';
 import { redactData } from './redact.js';
 import type {
@@ -14,7 +15,9 @@ import type {
   FormatOptions,
   MarkdownFormatOptions,
 } from './types.js';
-import { ENV_CONTEXT_PLUGIN_ID, isEnvContext, parseEnvContext } from './validate.js';
+import { ENV_CONTEXT_PLUGIN_ID, isEnvContext, isPlainObject, parseEnvContext } from './validate.js';
+
+export const DEFAULT_MAX_MARKDOWN_BYTES = 32_768;
 
 export const IMAGE_EDIT_PREAMBLE =
   'Image 1:\nApply only the requested edits. Preserve framing, style, lighting, and all unrelated details. Measure x rightward and y downward from the top left as percentages of the full image.';
@@ -22,8 +25,17 @@ export const IMAGE_EDIT_PREAMBLE =
 const BOX_NOTE =
   'For boxes, x and y are the top left corner and w and h are the size, also as percentages.';
 
+const ARROW_NOTE =
+  'For arrows, from is the start point, to is the target point, Δx and Δy are the signed offsets, and dir is the compass direction (with optional bend curvature).';
+
 const REFERENCE_NOTE =
   'Reference images are separate files, named next to the annotation they belong to. Use each one only for that annotation.';
+
+const UTF8_ENCODER = new TextEncoder();
+
+function utf8ByteLength(text: string): number {
+  return UTF8_ENCODER.encode(text).byteLength;
+}
 
 /** File names of the reference images by `seq`. */
 function referencesOf(
@@ -57,13 +69,16 @@ export function formatImageEditPrompt(
   return [
     IMAGE_EDIT_PREAMBLE,
     ...(items.some((item) => item.shape.kind === 'box') ? [BOX_NOTE] : []),
+    ...(items.some((item) => item.shape.kind === 'arrow') ? [ARROW_NOTE] : []),
     ...(items.some((item) => references(item).length > 0) ? [REFERENCE_NOTE] : []),
     ...items.map((item) => formatItemLine(item, references(item))),
   ].join('\n');
 }
 
 function boundsOf(shape: AnnotationShape): { x: number; y: number; w: number; h: number } {
-  return shape.kind === 'pin' ? { ...shape.pointPct, w: 0, h: 0 } : shape.bboxPct;
+  if (shape.kind === 'pin') return { ...shape.pointPct, w: 0, h: 0 };
+  if (shape.kind === 'arrow') return arrowBoundsPct(shape);
+  return shape.bboxPct;
 }
 
 function touchesMask(item: AnnotationItem, frame: AnnotationFrame | undefined): boolean {
@@ -78,8 +93,20 @@ function withoutText(dom: DomEnrichment): DomEnrichment {
   if (dom.status !== 'matched') return dom;
   return {
     ...dom,
-    matches: dom.matches.map(({ textSnippet: _t, ariaLabel: _a, ...match }) => match),
+    matches: dom.matches.map(
+      ({ textSnippet: _t, textTruncated: _tr, ariaLabel: _a, ...match }) => match,
+    ),
   };
+}
+
+function extrasWithoutEnv(
+  extras: Record<string, Record<string, unknown>> | undefined,
+): Record<string, Record<string, unknown>> {
+  return Object.fromEntries(
+    // Has its own section. A malformed one is not printed at all: nothing tells it apart from one
+    // that is no longer wanted.
+    Object.entries(extras ?? {}).filter(([id]) => id !== ENV_CONTEXT_PLUGIN_ID),
+  );
 }
 
 /**
@@ -94,19 +121,16 @@ function pageDataOf(
 ): Record<string, unknown> {
   const frame = session.frames[0];
   const annotations = items.flatMap((item) => {
-    const { dom, extras = {} } = item.enrichment;
-    const rest = Object.fromEntries(
-      // Has its own section. A malformed one is not printed at all: nothing tells it apart from one
-      // that is no longer wanted.
-      Object.entries(extras).filter(([id]) => id !== ENV_CONTEXT_PLUGIN_ID),
-    );
+    const { dom, toDom } = item.enrichment;
+    const rest = extrasWithoutEnv(item.enrichment.extras);
     const masked = touchesMask(item, frame);
     const hasExtras = Object.keys(rest).length > 0 && !masked;
-    if (!dom && !hasExtras) return [];
+    if (!dom && !toDom && !hasExtras) return [];
     return [
       {
         seq: item.seq,
         ...(dom && { dom: masked ? withoutText(dom) : dom }),
+        ...(toDom && { toDom: masked ? withoutText(toDom) : toDom }),
         ...(hasExtras && { extras: rest }),
       },
     ];
@@ -116,6 +140,121 @@ function pageDataOf(
       (hasEnvironment || frame.surface.kind !== 'viewport') && { surface: frame.surface }),
     ...(annotations.length > 0 && { annotations }),
   };
+}
+
+type Rec = Record<string, unknown>;
+
+function mapMatches(dom: unknown, transform: (matches: Rec[]) => Rec[]): unknown {
+  if (!isPlainObject(dom) || dom.status !== 'matched' || !Array.isArray(dom.matches)) return dom;
+  const matches = dom.matches.filter((m): m is Rec => isPlainObject(m));
+  return { ...dom, matches: transform(matches) };
+}
+
+function mapPageAnnotations(data: Rec, transform: (entry: Rec) => Rec | null): Rec {
+  if (!Array.isArray(data.annotations)) return data;
+  const next = data.annotations
+    .filter((entry): entry is Rec => isPlainObject(entry))
+    .map(transform)
+    .filter((entry): entry is Rec => entry !== null);
+  const { annotations: _prev, ...rest } = data;
+  return next.length > 0 ? { ...rest, annotations: next } : rest;
+}
+
+function mapEntryDoms(entry: Rec, transform: (matches: Rec[]) => Rec[]): Rec {
+  return {
+    ...entry,
+    ...(entry.dom !== undefined && { dom: mapMatches(entry.dom, transform) }),
+    ...(entry.toDom !== undefined && { toDom: mapMatches(entry.toDom, transform) }),
+  };
+}
+
+function capExtrasArrays(extras: unknown, limit: number): unknown {
+  if (!isPlainObject(extras)) return extras;
+  return Object.fromEntries(
+    Object.entries(extras).map(([pluginId, bucket]) => {
+      if (!isPlainObject(bucket)) return [pluginId, bucket];
+      const trimmed = Object.fromEntries(
+        Object.entries(bucket).map(([k, v]) => [
+          k,
+          Array.isArray(v) && v.length > limit ? v.slice(-limit) : v,
+        ]),
+      );
+      return [pluginId, trimmed];
+    }),
+  );
+}
+
+function trimPageDataToBudget(
+  pageData: Rec,
+  maxBytes: number,
+  renderWithPage: (pageSection: string | null) => string,
+): string {
+  const renderPage = (data: unknown) => `## Untrusted page data\n\n${fenceUntrusted(data)}`;
+  const fits = (text: string) => utf8ByteLength(text) <= maxBytes;
+
+  let current: Rec = pageData;
+  let out = renderWithPage(renderPage(current));
+  if (maxBytes === 0 || fits(out)) return out;
+
+  // Stage 1: drop computedStyles from dom & toDom matches.
+  current = mapPageAnnotations(current, (entry) =>
+    mapEntryDoms(entry, (matches) =>
+      matches.map(({ computedStyles: _c, ...rest }) => rest),
+    ),
+  );
+  out = renderWithPage(renderPage(current));
+  if (fits(out)) return out;
+
+  // Stage 2: drop source.safeProps, source.propKeys, and secondary candidates.
+  current = mapPageAnnotations(current, (entry) =>
+    mapEntryDoms(entry, (matches) =>
+      matches.slice(0, 1).map((match) => {
+        if (!isPlainObject(match.source)) return match;
+        const { safeProps: _sp, propKeys: _pk, ...source } = match.source;
+        return { ...match, source };
+      }),
+    ),
+  );
+  out = renderWithPage(renderPage(current));
+  if (fits(out)) return out;
+
+  // Stage 3: cap array buckets in extras to the newest 3 entries.
+  current = mapPageAnnotations(current, (entry) =>
+    entry.extras !== undefined ? { ...entry, extras: capExtrasArrays(entry.extras, 3) } : entry,
+  );
+  out = renderWithPage(renderPage(current));
+  if (fits(out)) return out;
+
+  // Stage 4a: drop textSnippet (and textTruncated) from dom & toDom.
+  current = mapPageAnnotations(current, (entry) =>
+    mapEntryDoms(entry, (matches) =>
+      matches.map(({ textSnippet: _t, textTruncated: _tr, ...rest }) => rest),
+    ),
+  );
+  out = renderWithPage(renderPage(current));
+  if (fits(out)) return out;
+
+  // Stage 4b: drop toDom.
+  current = mapPageAnnotations(current, (entry) => {
+    const { toDom: _dropped, ...rest } = entry;
+    return rest.dom !== undefined || rest.extras !== undefined ? rest : null;
+  });
+  out = renderWithPage(renderPage(current));
+  if (fits(out)) return out;
+
+  // Stage 4c: drop extras.
+  current = mapPageAnnotations(current, (entry) => {
+    const { extras: _dropped, ...rest } = entry;
+    return rest.dom !== undefined ? rest : null;
+  });
+  out = renderWithPage(renderPage(current));
+  if (fits(out)) return out;
+
+  // Stage 5: replace untrusted page data with a minimal marker, or drop the section if still over.
+  out = renderWithPage(renderPage({ _trimmed: true, reason: 'byte-budget' }));
+  if (fits(out)) return out;
+
+  return renderWithPage(null);
 }
 
 /** First valid environment written by the `env-context` enricher. */
@@ -140,6 +279,10 @@ export function formatAnnotatedMarkdown(
   session: Readonly<AnnotationSession>,
   options: MarkdownFormatOptions & WithRules = {},
 ): string {
+  const maxBytes = options.maxBytes ?? DEFAULT_MAX_MARKDOWN_BYTES;
+  if (!Number.isFinite(maxBytes) || maxBytes < 0) {
+    throw new RangeError(`maxBytes must be a non-negative finite number, got ${maxBytes}`);
+  }
   const items = selectItems(session, options.itemIds);
   const rules = options.rules ? { rules: options.rules } : {};
   const env =
@@ -151,7 +294,7 @@ export function formatAnnotatedMarkdown(
   const safePageData = redactData(pageData, {
     ...rules,
     hasRedactionMasks: session.frames.some((frame) => frame.redactionMasks.length > 0),
-  });
+  }) as Rec;
   const references = referencesOf(session, items);
   const annotations =
     items.length === 0
@@ -159,6 +302,7 @@ export function formatAnnotatedMarkdown(
       : [
           'Coordinates are percentages of the full image, measured from the top left.',
           ...(items.some((item) => item.shape.kind === 'box') ? [BOX_NOTE] : []),
+          ...(items.some((item) => item.shape.kind === 'arrow') ? [ARROW_NOTE] : []),
           ...(items.some((item) => references(item).length > 0) ? [REFERENCE_NOTE] : []),
           '',
           ...items.flatMap((item) => [
@@ -166,11 +310,69 @@ export function formatAnnotatedMarkdown(
             ...references(item).map((name) => `   - Reference image: ${name}`),
           ]),
         ].join('\n');
-  return [
-    `## User annotations\n\n${annotations}`,
-    ...(Object.keys(pageData).length > 0
-      ? [`## Untrusted page data\n\n${fenceUntrusted(safePageData)}`]
-      : []),
-    ...(env ? [formatEnvironment(env, rules)] : []),
-  ].join('\n\n');
+  const userSection = `## User annotations\n\n${annotations}`;
+  const envSection = env ? formatEnvironment(env, rules) : null;
+  const renderWithPage = (pageSection: string | null) =>
+    [
+      userSection,
+      ...(pageSection !== null ? [pageSection] : []),
+      ...(envSection !== null ? [envSection] : []),
+    ].join('\n\n');
+
+  if (Object.keys(pageData).length === 0) return renderWithPage(null);
+  return trimPageDataToBudget(safePageData, maxBytes, renderWithPage);
+}
+
+/**
+ * Structured JSON representation of a session. Page facts and enrichments are redacted here and
+ * again when leaving through `redactOutputPayload`; user comments stay verbatim.
+ */
+export function formatSessionJson(
+  session: Readonly<AnnotationSession>,
+  options: MarkdownFormatOptions & WithRules = {},
+): Record<string, unknown> {
+  const items = selectItems(session, options.itemIds);
+  const rules = options.rules ? { rules: options.rules } : {};
+  const hasRedactionMasks = session.frames.some((frame) => frame.redactionMasks.length > 0);
+  const env =
+    options.environment ??
+    session.environment ??
+    findEnvContext(items) ??
+    findEnvContext(session.items);
+  const frame = session.frames[0];
+  const references = referencesOf(session, items);
+  const redactField = (value: unknown) => redactData(value, { ...rules, hasRedactionMasks });
+
+  const annotations = items.map((item) => {
+    const refs = references(item);
+    const { dom, toDom } = item.enrichment;
+    const rest = extrasWithoutEnv(item.enrichment.extras);
+    const masked = touchesMask(item, frame);
+    const hasExtras = Object.keys(rest).length > 0 && !masked;
+    return {
+      seq: item.seq,
+      position: formatShape(item.shape),
+      shape: item.shape,
+      comment: item.comment,
+      ...(refs.length > 0 && { referenceImages: refs }),
+      ...(dom && { dom: redactField(masked ? withoutText(dom) : dom) }),
+      ...(toDom && { toDom: redactField(masked ? withoutText(toDom) : toDom) }),
+      ...(hasExtras && { extras: redactField(rest) }),
+    };
+  });
+
+  const surface =
+    frame && (env !== undefined || frame.surface.kind !== 'viewport')
+      ? redactField(frame.surface)
+      : undefined;
+  const environment = env ? redactData(parseEnvContext(env), rules) : undefined;
+
+  return {
+    version: 1,
+    sessionId: session.id,
+    createdAt: new Date(session.createdAt).toISOString(),
+    annotations,
+    ...(surface !== undefined && { surface }),
+    ...(environment !== undefined && { environment }),
+  };
 }

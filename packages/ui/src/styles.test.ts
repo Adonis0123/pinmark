@@ -51,3 +51,43 @@ describe('hover styles', () => {
     expect(outside).toContain('.menu-item:focus-visible');
   });
 });
+
+describe('theming tokens', () => {
+  it('defines light and dark --pinmark-* custom property bindings on :host', () => {
+    const selectors = rulesOf(CSS).map(({ selector }) => selector);
+    expect(selectors).toContain(':host');
+    expect(selectors).toContain(':host([data-theme="dark"])');
+    for (const token of [
+      '--pinmark-accent',
+      '--pinmark-accent-hover',
+      '--pinmark-accent-press',
+      '--pinmark-accent-idle',
+      '--pinmark-accent-tint',
+      '--pinmark-surface',
+      '--pinmark-surface-subtle',
+      '--pinmark-backdrop',
+      '--pinmark-ink',
+      '--pinmark-muted',
+      '--pinmark-line',
+      '--pinmark-hover',
+      '--pinmark-press',
+      '--pinmark-danger',
+      '--pinmark-danger-bg',
+      '--pinmark-warning-bg',
+      '--pinmark-warning-ink',
+      '--pinmark-shadow',
+    ]) {
+      expect(CSS).toContain(`var(${token},`);
+    }
+  });
+
+  it('preserves --composer-* overrides while inheriting --pinmark-* tokens', () => {
+    expect(COMPOSER_CSS).toContain('var(--composer-accent,');
+    expect(COMPOSER_CSS).toContain('var(--composer-muted,');
+    expect(COMPOSER_CSS).toContain('var(--composer-danger,');
+    expect(COMPOSER_CSS).toContain('var(--composer-drop,');
+    expect(COMPOSER_CSS).toContain('var(--pinmark-surface,');
+    expect(TRAY_CSS).toContain('var(--pinmark-accent,');
+    expect(TRAY_CSS).toContain('var(--pinmark-muted,');
+  });
+});

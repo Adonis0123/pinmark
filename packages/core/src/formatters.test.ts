@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { fenceUntrusted, UNTRUSTED_NOTICE } from './fence.js';
 import { formatItemLine, formatPct, formatShape } from './format.js';
 import {
+  DEFAULT_MAX_MARKDOWN_BYTES,
   formatAnnotatedMarkdown,
   formatEnvironment,
   formatImageEditPrompt,
+  formatSessionJson,
   IMAGE_EDIT_PREAMBLE,
 } from './formatters.js';
 import { redactOutputPayload } from './redact.js';
@@ -318,5 +320,324 @@ describe('formatAnnotatedMarkdown', () => {
     expect(markdown).toContain('DOM_CLASS');
     masked.frames[0]!.redactionMasks = [{ x: 0, y: 0, w: 10, h: 10 }];
     expect(formatAnnotatedMarkdown(masked)).toContain('DOM_TEXT');
+  });
+});
+
+describe('arrow formatting, toDom and mask overlap', () => {
+  const arrowItem = (over: Partial<AnnotationItem> = {}): AnnotationItem =>
+    item(1, {
+      shape: {
+        kind: 'arrow',
+        fromPct: { x: 10, y: 20 },
+        toPct: { x: 22.5, y: 10 },
+        bend: 15,
+      },
+      comment: 'Move button here',
+      ...over,
+    });
+
+  it('formats arrow shapes with signed deltas, direction and optional bend', () => {
+    expect(
+      formatShape({ kind: 'arrow', fromPct: { x: 10, y: 20 }, toPct: { x: 22.5, y: 10 } }),
+    ).toBe('(from x: 10%, y: 20% -> to x: 22.5%, y: 10%, Δx: +12.5%, Δy: -10%, dir: NE)');
+    expect(
+      formatShape({
+        kind: 'arrow',
+        fromPct: { x: 10, y: 20 },
+        toPct: { x: 22.5, y: 10 },
+        bend: 15,
+      }),
+    ).toBe('(from x: 10%, y: 20% -> to x: 22.5%, y: 10%, Δx: +12.5%, Δy: -10%, dir: NE, bend: 15%)');
+    expect(
+      formatShape({
+        kind: 'arrow',
+        fromPct: { x: 50, y: 50 },
+        toPct: { x: 50, y: 50 },
+        bend: 0,
+      }),
+    ).toBe('(from x: 50%, y: 50% -> to x: 50%, y: 50%, Δx: 0%, Δy: 0%, dir: none)');
+    expect(
+      formatShape({
+        kind: 'arrow',
+        fromPct: { x: 50, y: 50 },
+        toPct: { x: 20, y: 50 },
+        bend: -12.5,
+      }),
+    ).toBe('(from x: 50%, y: 50% -> to x: 20%, y: 50%, Δx: -30%, Δy: 0%, dir: W, bend: -12.5%)');
+  });
+
+  it('includes ARROW_NOTE only when arrow items exist', () => {
+    const withArrow = session([arrowItem()]);
+    const withoutArrow = session([item(1)]);
+    expect(formatImageEditPrompt(withArrow)).toContain('For arrows, from is the start point');
+    expect(formatImageEditPrompt(withoutArrow)).not.toContain('For arrows');
+    expect(formatAnnotatedMarkdown(withArrow)).toContain('For arrows, from is the start point');
+    expect(formatAnnotatedMarkdown(withoutArrow)).not.toContain('For arrows');
+  });
+
+  it('includes toDom and strips text on arrow mask overlap', () => {
+    const richArrow = arrowItem({
+      enrichment: {
+        dom: {
+          status: 'matched',
+          capturedAt: 1,
+          matches: [
+            {
+              tagName: 'button',
+              cssSelector: '#from-btn',
+              confidence: 'high',
+              textSnippet: 'FROM_TEXT',
+              textTruncated: true,
+            },
+          ],
+        },
+        toDom: {
+          status: 'matched',
+          capturedAt: 1,
+          matches: [
+            {
+              tagName: 'nav',
+              cssSelector: '#to-nav',
+              confidence: 'high',
+              textSnippet: 'TO_TEXT',
+              ariaLabel: 'TO_LABEL',
+            },
+          ],
+        },
+        extras: { diag: { note: 'DIAG_NOTE' } },
+      },
+    });
+    const clean = session([richArrow]);
+    const cleanMd = formatAnnotatedMarkdown(clean);
+    expect(cleanMd).toContain('FROM_TEXT');
+    expect(cleanMd).toContain('TO_TEXT');
+    expect(cleanMd).toContain('DIAG_NOTE');
+
+    const masked = session([richArrow]);
+    masked.frames[0]!.redactionMasks = [{ x: 20, y: 8, w: 5, h: 5 }];
+    const maskedMd = formatAnnotatedMarkdown(masked);
+    expect(maskedMd).not.toContain('FROM_TEXT');
+    expect(maskedMd).not.toContain('TO_TEXT');
+    expect(maskedMd).not.toContain('TO_LABEL');
+    expect(maskedMd).not.toContain('DIAG_NOTE');
+    expect(maskedMd).toContain('#from-btn');
+    expect(maskedMd).toContain('#to-nav');
+  });
+});
+
+describe('progressive markdown byte-budget trimmer', () => {
+  const bytes = (s: string) => new TextEncoder().encode(s).byteLength;
+
+  function heavySession(): AnnotationSession {
+    const entries = Array.from({ length: 10 }, (_, idx) => ({
+      level: 'error',
+      message: `ERR_${idx}_${'错'.repeat(15)}`,
+      at: 1000 + idx,
+    }));
+    const match = (label: string) => ({
+      tagName: 'button',
+      cssSelector: `main > button.${label}`,
+      confidence: 'high' as const,
+      textSnippet: `${label}_SNIPPET_${'文'.repeat(25)}`,
+      textTruncated: true,
+      computedStyles: {
+        color: 'rgb(0, 0, 0)',
+        backgroundColor: 'rgb(255, 255, 255)',
+        fontFamily: 'system-ui, -apple-system, sans-serif',
+        padding: '12px 16px',
+        margin: '0px',
+      },
+      source: {
+        framework: 'react' as const,
+        relativeFilePath: 'src/components/Button.tsx',
+        componentStack: ['App', 'Panel', 'Button'],
+        propKeys: ['variant', 'size', 'disabled', 'loading'],
+        safeProps: { variant: 'primary', size: 'large', disabled: false },
+      },
+    });
+    return session([
+      item(1, {
+        shape: { kind: 'arrow', fromPct: { x: 10, y: 10 }, toPct: { x: 80, y: 80 } },
+        comment: 'KEEP_USER_COMMENT_INTACT 保留中文评论',
+        enrichment: {
+          dom: {
+            status: 'matched',
+            capturedAt: 1,
+            matches: [match('PRIMARY'), match('SECONDARY')],
+          },
+          toDom: {
+            status: 'matched',
+            capturedAt: 1,
+            matches: [match('TARGET')],
+          },
+          extras: {
+            'console-errors': { entries },
+          },
+        },
+      }),
+    ]);
+  }
+
+  it('defaults to 32 KB and disables trimming when maxBytes is 0', () => {
+    expect(DEFAULT_MAX_MARKDOWN_BYTES).toBe(32_768);
+    const s = heavySession();
+    const full = formatAnnotatedMarkdown(s, { maxBytes: 0 });
+    expect(full).toContain('computedStyles');
+    expect(full).toContain('SECONDARY');
+    expect(full).toContain('ERR_0_');
+    expect(full).toContain('ERR_9_');
+    expect(() => formatAnnotatedMarkdown(s, { maxBytes: -1 })).toThrow(RangeError);
+  });
+
+  it('trims untrusted page data stage by stage and never alters user annotations', () => {
+    const s = heavySession();
+    const full = formatAnnotatedMarkdown(s, { maxBytes: 0 });
+    const fullBytes = bytes(full);
+
+    // Stage 1: drop computedStyles first while keeping secondary matches and extras.
+    const stage1 = formatAnnotatedMarkdown(s, { maxBytes: fullBytes - 100 });
+    expect(bytes(stage1)).toBeLessThanOrEqual(fullBytes - 100);
+    expect(stage1).not.toContain('computedStyles');
+    expect(stage1).toContain('SECONDARY');
+    expect(stage1).toContain('KEEP_USER_COMMENT_INTACT 保留中文评论');
+
+    // Stage 2: drop safeProps, propKeys, and secondary matches.
+    const stage2Budget = bytes(stage1) - 100;
+    const stage2 = formatAnnotatedMarkdown(s, { maxBytes: stage2Budget });
+    expect(bytes(stage2)).toBeLessThanOrEqual(stage2Budget);
+    expect(stage2).not.toContain('SECONDARY');
+    expect(stage2).not.toContain('safeProps');
+    expect(stage2).not.toContain('propKeys');
+    expect(stage2).toContain('PRIMARY');
+    expect(stage2).toContain('ERR_0_');
+
+    // Stage 3: cap extras array buckets to newest 3 entries (ERR_7, ERR_8, ERR_9).
+    const stage3Budget = bytes(stage2) - 100;
+    const stage3 = formatAnnotatedMarkdown(s, { maxBytes: stage3Budget });
+    expect(bytes(stage3)).toBeLessThanOrEqual(stage3Budget);
+    expect(stage3).not.toContain('ERR_0_');
+    expect(stage3).not.toContain('ERR_6_');
+    expect(stage3).toContain('ERR_7_');
+    expect(stage3).toContain('ERR_9_');
+
+    // Stage 4a: drop textSnippet from dom & toDom while keeping toDom & extras.
+    const stage4aBudget = bytes(stage3) - 10;
+    const stage4a = formatAnnotatedMarkdown(s, { maxBytes: stage4aBudget });
+    expect(bytes(stage4a)).toBeLessThanOrEqual(stage4aBudget);
+    expect(stage4a).not.toContain('PRIMARY_SNIPPET');
+    expect(stage4a).toContain('"toDom"');
+    expect(stage4a).toContain('ERR_9_');
+
+    // Stage 4b: drop toDom while keeping extras.
+    const stage4bBudget = bytes(stage4a) - 10;
+    const stage4b = formatAnnotatedMarkdown(s, { maxBytes: stage4bBudget });
+    expect(bytes(stage4b)).toBeLessThanOrEqual(stage4bBudget);
+    expect(stage4b).not.toContain('"toDom"');
+    expect(stage4b).toContain('ERR_9_');
+
+    // Stage 4c: drop extras while keeping primary dom.
+    const stage4cBudget = bytes(stage4b) - 10;
+    const stage4c = formatAnnotatedMarkdown(s, { maxBytes: stage4cBudget });
+    expect(bytes(stage4c)).toBeLessThanOrEqual(stage4cBudget);
+    expect(stage4c).not.toContain('ERR_9_');
+    expect(stage4c).toContain('PRIMARY');
+
+    // Stage 5a: replace untrusted page data with minimal byte-budget marker.
+    const stage5aBudget = bytes(stage4c) - 10;
+    const stage5a = formatAnnotatedMarkdown(s, { maxBytes: stage5aBudget });
+    expect(bytes(stage5a)).toBeLessThanOrEqual(stage5aBudget);
+    expect(stage5a).toContain('"_trimmed": true');
+    expect(stage5a).toContain('"reason": "byte-budget"');
+    expect(stage5a).toContain('KEEP_USER_COMMENT_INTACT 保留中文评论');
+
+    // Stage 5b: ultra-tight budget drops Untrusted page data but keeps User annotations verbatim.
+    const stage5b = formatAnnotatedMarkdown(s, { maxBytes: 100 });
+    expect(stage5b).not.toContain('## Untrusted page data');
+    expect(stage5b).toContain('## User annotations');
+    expect(stage5b).toContain('KEEP_USER_COMMENT_INTACT 保留中文评论');
+  });
+});
+
+describe('formatSessionJson', () => {
+  it('produces structured redacted JSON while keeping user comments intact', () => {
+    const comment = 'Email bob@corp.com about https://acme.com/?plan=pro';
+    const rich = session([
+      item(1, {
+        shape: { kind: 'arrow', fromPct: { x: 10, y: 20 }, toPct: { x: 40, y: 50 }, bend: 10 },
+        comment,
+        enrichment: {
+          dom: {
+            status: 'matched',
+            capturedAt: 1,
+            matches: [
+              {
+                tagName: 'button',
+                cssSelector: 'button[title="secret"]',
+                confidence: 'high',
+                textSnippet: 'Contact alice@corp.com',
+              },
+            ],
+          },
+          toDom: {
+            status: 'matched',
+            capturedAt: 1,
+            matches: [{ tagName: 'div', cssSelector: '#drop', confidence: 'high' }],
+          },
+          extras: { 'env-context': env, diag: { token: 'secret-token', count: 2 } },
+        },
+      }),
+    ]);
+
+    const json = formatSessionJson(rich);
+    expect(json).toMatchObject({
+      version: 1,
+      sessionId: 's',
+      createdAt: '1970-01-01T00:00:00.001Z',
+      surface: {
+        kind: 'viewport',
+        pageUrl: 'https://example.com/list?token=REDACTED',
+      },
+      environment: {
+        url: 'https://example.com/a?token=REDACTED',
+      },
+      annotations: [
+        {
+          seq: 1,
+          position: '(from x: 10%, y: 20% -> to x: 40%, y: 50%, Δx: +30%, Δy: +30%, dir: SE, bend: 10%)',
+          shape: { kind: 'arrow', fromPct: { x: 10, y: 20 }, toPct: { x: 40, y: 50 }, bend: 10 },
+          comment,
+          dom: {
+            status: 'matched',
+            matches: [
+              {
+                tagName: 'button',
+                cssSelector: 'button[title="REDACTED"]',
+                textSnippet: 'Contact REDACTED',
+              },
+            ],
+          },
+          toDom: {
+            status: 'matched',
+            matches: [{ tagName: 'div', cssSelector: '#drop' }],
+          },
+          extras: { diag: { token: 'REDACTED', count: 2 } },
+        },
+      ],
+    });
+    // Without environment, viewport surface is omitted.
+    const bare = formatSessionJson(session([item(1)]));
+    expect(bare).not.toHaveProperty('surface');
+    expect(bare).not.toHaveProperty('environment');
+
+    // Passing through redactOutputPayload preserves user comments and sessionId.
+    const sent = redactOutputPayload(
+      { kind: 'json', data: json, filename: 'pinmark-annotations.json' },
+      { hasRedactionMasks: false, session: rich },
+    );
+    expect(sent).toEqual({
+      kind: 'json',
+      data: json,
+      filename: 'pinmark-annotations.json',
+    });
   });
 });

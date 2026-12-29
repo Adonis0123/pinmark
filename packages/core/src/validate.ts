@@ -66,6 +66,14 @@ class Checker {
     if (value !== undefined) this.str(value, path);
   }
 
+  bool(value: unknown, path: string): value is boolean {
+    return typeof value === 'boolean' || this.fail(path, 'must be a boolean');
+  }
+
+  optBool(value: unknown, path: string): void {
+    if (value !== undefined) this.bool(value, path);
+  }
+
   num(value: unknown, path: string, opts: { positive?: boolean } = {}): value is number {
     if (typeof value !== 'number' || !Number.isFinite(value)) {
       return this.fail(path, 'must be a finite number');
@@ -132,7 +140,15 @@ function checkShape(c: Checker, value: unknown, path: string): void {
   if (!c.obj(value, path)) return;
   if (value.kind === 'pin') checkPoint(c, value.pointPct, `${path}.pointPct`);
   else if (value.kind === 'box') checkBBox(c, value.bboxPct, `${path}.bboxPct`);
-  else c.fail(`${path}.kind`, 'must be one of pin, box');
+  else if (value.kind === 'arrow') {
+    checkPoint(c, value.fromPct, `${path}.fromPct`);
+    checkPoint(c, value.toPct, `${path}.toPct`);
+    if (value.bend !== undefined && c.num(value.bend, `${path}.bend`)) {
+      if (value.bend < -50 || value.bend > 50) {
+        c.fail(`${path}.bend`, 'must be between -50 and 50');
+      }
+    }
+  } else c.fail(`${path}.kind`, 'must be one of pin, box, arrow');
 }
 
 function checkAsset(c: Checker, value: unknown, path: string): void {
@@ -234,6 +250,30 @@ export function assertAttachments(
   c.done();
 }
 
+const BOOL_INTERACTIVE_KEYS = new Set([
+  'disabled',
+  'expanded',
+  'selected',
+  'invalid',
+  'required',
+  'readonly',
+]);
+const MIXED_INTERACTIVE_KEYS = new Set(['checked', 'pressed']);
+
+function checkInteractiveState(c: Checker, value: unknown, path: string): void {
+  if (!c.obj(value, path)) return;
+  for (const [k, v] of Object.entries(value)) {
+    const at = `${path}.${k}`;
+    if (MIXED_INTERACTIVE_KEYS.has(k)) {
+      if (typeof v !== 'boolean' && v !== 'mixed') c.fail(at, 'must be a boolean or "mixed"');
+    } else if (BOOL_INTERACTIVE_KEYS.has(k)) {
+      c.bool(v, at);
+    } else {
+      c.fail(at, 'is not a supported interactive state');
+    }
+  }
+}
+
 function checkDomMatch(c: Checker, value: unknown, path: string): void {
   if (!c.obj(value, path)) return;
   c.str(value.tagName, `${path}.tagName`);
@@ -241,6 +281,10 @@ function checkDomMatch(c: Checker, value: unknown, path: string): void {
   c.oneOf(value.confidence, `${path}.confidence`, ['high', 'low', 'stale']);
   for (const key of ['testId', 'role', 'ariaLabel', 'textSnippet']) {
     c.optStr(value[key], `${path}.${key}`);
+  }
+  c.optBool(value.textTruncated, `${path}.textTruncated`);
+  if (value.interactiveState !== undefined) {
+    checkInteractiveState(c, value.interactiveState, `${path}.interactiveState`);
   }
   if (value.computedStyles !== undefined && c.obj(value.computedStyles, `${path}.computedStyles`)) {
     for (const [k, v] of Object.entries(value.computedStyles)) {
@@ -261,6 +305,18 @@ function checkDomMatch(c: Checker, value: unknown, path: string): void {
   c.optNum(source.column, `${path}.source.column`);
   if (c.arr(source.componentStack, `${path}.source.componentStack`)) {
     source.componentStack.forEach((s, i) => c.str(s, `${path}.source.componentStack[${i}]`));
+  }
+  if (source.propKeys !== undefined && c.arr(source.propKeys, `${path}.source.propKeys`)) {
+    source.propKeys.forEach((k, i) => c.str(k, `${path}.source.propKeys[${i}]`));
+  }
+  if (source.safeProps !== undefined && c.obj(source.safeProps, `${path}.source.safeProps`)) {
+    for (const [k, v] of Object.entries(source.safeProps)) {
+      const at = `${path}.source.safeProps.${k}`;
+      if (typeof v === 'number') c.num(v, at);
+      else if (typeof v !== 'string' && typeof v !== 'boolean') {
+        c.fail(at, 'must be a string, finite number, or boolean');
+      }
+    }
   }
 }
 
@@ -323,6 +379,7 @@ function checkEnrichment(
 ): void {
   if (!c.obj(value, path)) return;
   if (value.dom !== undefined) checkDom(c, value.dom, `${path}.dom`);
+  if (value.toDom !== undefined) checkDom(c, value.toDom, `${path}.toDom`);
   if (value.cropAsset !== undefined && c.obj(value.cropAsset, `${path}.cropAsset`)) {
     c.oneOf(value.cropAsset.kind, `${path}.cropAsset.kind`, ['blob']);
     c.blob(value.cropAsset.blob, `${path}.cropAsset.blob`);

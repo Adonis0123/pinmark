@@ -65,6 +65,7 @@ that is open.
 - an `<img>`, `<canvas>` or `<video>` element (a video gives its current frame)
 - a `Blob` or `File` that holds an image
 - `{ element, blob }`, when the page shows an image and also has its original file
+- `document` or `{ kind: 'page', engine?: 'display-media' | 'snapdom', document?: Document, live?: boolean }` to capture and annotate the current browser viewport (with Retake bar support for deferred capture of menus/tooltips)
 
 For anything else, the user sees that it cannot be annotated and `onError` gets the reason.
 
@@ -114,8 +115,11 @@ All of them are optional, for `annotate` and for `createAnnotator`.
 | `onActiveChange(active)` | none | Pause your own keyboard shortcuts while the annotator is open. |
 | `onSessionChange(session)` | none | Runs after every edit. The session is not redacted: use `onSend` for anything that leaves the page. |
 | `layout` | `'fullscreen'` | `'inline'` puts the marks on the element inside the page. |
+| `theme` | `'light'` | `'light'`, `'dark'`, or `'auto'` (follows `prefers-color-scheme`). Palette tokens can also be overridden with `--pinmark-*` CSS custom properties. |
 | `language` | `'auto'` | `'en'` or `'zh'` for a fixed language, see below. |
 | `container` | topmost dialog, else `body` | Where the layer is attached. |
+| `snapdom` | none | Runtime-injected DOM snapshot function (for example from `@zumer/snapdom`) for `page-screenshot-snapdom`. Never bundled by Pinmark. Passing it enables `page-screenshot-snapdom` unless disabled in `builtins`. |
+| `magneticSnap` | `true` on page frames, `false` on media | Highlights live DOM elements on hover and snaps pins/boxes/arrows to element bounds and edge midpoints (`Alt` bypasses). |
 | `history` | `false` | `true` stores annotations and their image in IndexedDB, so that unsent ones come back after a reload. See below. |
 | `confirmClose` | when they would be lost | Asks before closing with annotations that were neither sent nor exported. |
 | `scopeKey` | address of the image | Names the picture that unsent annotations belong to, see below. |
@@ -125,7 +129,7 @@ All of them are optional, for `annotate` and for `createAnnotator`.
 | `environment` | browser, system, page | Facts added to `text`: an object, or a function read on each opening. |
 | `enricherTimeoutMs` | `3000` | Longest wait for data about the element under a mark. |
 | `builtins` | see below | Switches single built-in plugins on or off, or configures them. |
-| `outputs` | `send`: `onSend`, else `ai-clipboard-som`, else the first output | Plugin ids behind the main button and the export menu. |
+| `outputs` | `send`: `onSend`, else `ai-clipboard-som`, else the first output | Plugin ids behind the main button and the export menu (`send`, `text`, `annotated`, `screenshot`, `json`). |
 | `plugins`, `compositor` | built in | `plugins` replaces all built-in plugins, `compositor` the image drawing. |
 
 ### Language
@@ -198,13 +202,18 @@ annotate(photo, {
 
 | Id | What it does | Default | `config` |
 | --- | --- | --- | --- |
-| `media-element` | Opens images, canvases, videos and files. Without it nothing can be opened. | on | |
-| `dom-hybrid-enricher` | Adds the element under a mark to `text`: selector, visible text, styles. | on | `sourceLocation` (`false`): component and source file in development builds |
+| `media-element` | Opens images, canvases, videos and files. | on | |
+| `page-screenshot-display-media` | Captures the current browser tab viewport via `getDisplayMedia` with live DOM lookup and retake support. | on | |
+| `page-screenshot-snapdom` | Captures the viewport via a runtime-injected `snapdom` function (supports `live: true` instant annotation with background frame upgrade). | off (auto-on when `snapdom` is passed) | |
+| `dom-hybrid-enricher` | Adds the element under a mark (and both ends of an arrow) to `text`: selector, visible text, interactive state, styles. | on | `sourceLocation` (`false`): dev component/file path; `prodComponentHints` (`false`): allowlisted prod React hints |
 | `env-context` | Adds browser, system, language, window size, page address and title to `text`. | on | |
+| `console-errors` | Captures recent `console.error`/`warn` and uncaught page errors while open and correlates them to annotations. | off | `windowMs` (`30000`), `maxEntries` (`10`) |
+| `failed-requests` | Captures recent failed `fetch`/XHR requests (`status >= 400` or network error) while open and correlates them to annotations. | off | `windowMs` (`30000`), `maxEntries` (`10`) |
 | `indexeddb-history` | Keeps annotations after a reload. Same as `history`. | off | |
 | `image-edit-prompt` | Output: copies an image editing prompt that goes with the original picture, without numbers. Chosen with `outputs: { send: 'image-edit-prompt' }` or in the preview. | on | |
 | `ai-clipboard-som` | Output: numbered image and Markdown for an AI chat. The usual one without `onSend`, and used by the export menu. | on | `action`: `'copy-text'` (default), `'copy-png'` or `'download'` |
 | `screenshot-export` | Output: the picture alone or a selected area. Used by the export menu. | on | `action`: `'copy-png'` (default) or `'download'` |
+| `json-export` | Output: redacted structured JSON (`version: 1`) for copy or download. Used by the export menu (`outputs.json`). | on | `action`: `'copy-json'` (default) or `'download'` |
 | `webhook-multipart` | Output: posts everything to an address. | off | `url` (required), `includeCleanImage` (`true`), `includeCrops` (`true`), `timeoutSeconds` (`30`) |
 
 - A plugin that is off does not run. Its code is still part of the bundle, see [Size](#size).
@@ -219,9 +228,10 @@ annotate(photo, {
 For an annotator that opens more than once.
 
 ```ts
-const annotator = createAnnotator({ onSend });
+const annotator = createAnnotator({ onSend, theme: 'auto' });
 
 await annotator.open(photo); // resolves when the annotator is ready, not when it is closed
+annotator.setTheme('dark'); // switches theme live and for future openings
 annotator.isActive();
 await annotator.close(); // the layer is gone at once, the promise waits for the last write
 await annotator.destroy();
@@ -234,8 +244,11 @@ annotators can be open next to each other.
 
 ## Choosing every plugin yourself
 
-`@adonis0123/pinmark/custom` has the same `createAnnotator`, but `plugins` is required and no built-in
-plugin ends up in your bundle. `open` accepts whatever your capture plugins accept, and `onSend` works as above.
+`@adonis0123/pinmark/custom` has the same `createAnnotator`, but `plugins` is required and unused
+built-in plugins are tree-shaken out of your bundle. You can still opt in to individual factories
+(`createDisplayMediaCapture`, `createSnapdomCapture`, `createConsoleErrorsEnricher`,
+`createFailedRequestsEnricher`, `createJsonExport`, `formatSessionJson`). `open` accepts whatever
+your capture plugins accept, and `onSend` works as above.
 
 ```ts
 import { createAnnotator } from '@adonis0123/pinmark/custom';
@@ -281,13 +294,14 @@ receives holds all of it. Otherwise the user is told what stayed and keeps the a
 
 ## Size
 
-Minified JavaScript that the browser has to load, all dependencies included. For the two imports this
-is a page that uses every export, built with Vite 7. gzip at level 9. Measured on 2026-12-25 for 0.1.0.
+Minified JavaScript that the browser has to load, all dependencies included. For the two ESM imports
+this is measured with Vite 7 (tree-shaken, `esbuild` minify) and gzip at level 9. Measured on
+2026-12-29.
 
 | Entry | Raw | gzip |
 | --- | --- | --- |
-| `@adonis0123/pinmark` | 248,528 B | 92,383 B |
-| `@adonis0123/pinmark/custom`, without any plugin | 177,697 B | 64,894 B |
-| `dist/pinmark.global.js` | 245,373 B | 88,082 B |
+| `@adonis0123/pinmark` (all exports) | 352,153 B | 126,313 B |
+| `@adonis0123/pinmark/custom` (`createAnnotator`, no built-in plugins) | 241,035 B | 85,367 B |
+| `dist/pinmark.global.js` | 347,322 B | 119,028 B |
 
-Creating an annotator makes no request and opens no database. That starts with opening an image.
+Creating an annotator makes no request and opens no database. That starts with opening an image or page.

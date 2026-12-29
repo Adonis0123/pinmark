@@ -39,6 +39,19 @@ const ICONS = {
   chevron: '<path d="m6 8 4 4 4-4"/>',
   check: '<path d="m4.5 10.5 3.8 3.8 7.2-8.4"/>',
   alert: '<circle cx="10" cy="10" r="6.8"/><path d="M10 6.6v4M10 13.2v.2"/>',
+  arrow: '<path d="M5 15 15 5M8.5 5H15v6.5"/>',
+  flip: '<path d="M4.5 7.5h11m-3-3 3 3-3 3M15.5 12.5h-11m3-3-3 3 3 3"/>',
+  camera:
+    '<path d="M3.5 7.5A1.5 1.5 0 0 1 5 6h1.6l1.1-1.5h4.6L13.4 6H15a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 15 16H5a1.5 1.5 0 0 1-1.5-1.5v-7Z"/><circle cx="10" cy="10.8" r="2.5"/>',
+  clock: '<circle cx="10" cy="10.5" r="6"/><path d="M10 7.2v3.5l2.3 1.4M8 3h4"/>',
+  inspect:
+    '<path d="m7.2 6.5-3.4 3.5 3.4 3.5M12.8 6.5l3.4 3.5-3.4 3.5M11 4.8l-2 10.4"/>',
+  copy: '<rect x="7" y="7" width="9" height="9" rx="1.5"/><path d="M13 7V5.5A1.5 1.5 0 0 0 11.5 4h-6A1.5 1.5 0 0 0 4 5.5v6A1.5 1.5 0 0 0 5.5 13H7"/>',
+  json: '<path d="M7.5 4.5c-1.4 0-2 .8-2 2v1.8c0 .9-.6 1.7-1.5 1.7.9 0 1.5.8 1.5 1.7v1.8c0 1.2.6 2 2 2M12.5 4.5c1.4 0 2 .8 2 2v1.8c0 .9.6 1.7 1.5 1.7-.9 0-1.5.8-1.5 1.7v1.8c0 1.2-.6 2-2 2"/>',
+  more: '<g fill="currentColor" stroke="none"><circle cx="5" cy="10" r="1.4"/><circle cx="10" cy="10" r="1.4"/><circle cx="15" cy="10" r="1.4"/></g>',
+  sun: '<circle cx="10" cy="10" r="3.2"/><path d="M10 3.2v1.6M10 15.2v1.6M3.2 10h1.6M15.2 10h1.6M5.2 5.2l1.1 1.1M13.7 13.7l1.1 1.1M14.8 5.2l-1.1 1.1M6.3 13.7l-1.1 1.1"/>',
+  moon: '<path d="M14.8 12.2A5.8 5.8 0 0 1 7.8 5.2a5.8 5.8 0 1 0 7 7Z"/>',
+  back: '<path d="M15.5 10h-11M9 5.5 4.5 10 9 14.5"/>',
 } as const;
 
 export type IconName = keyof typeof ICONS;

@@ -12,9 +12,22 @@ export function trackLayer(host: HTMLElement, signal: AbortSignal): void {
 const isLayer = (node: unknown): node is HTMLElement =>
   node instanceof HTMLElement && node.localName === TAG_NAME;
 
+/** Follows open shadow roots down to the element that currently holds focus. */
+export function deepActiveElement(root: Document | ShadowRoot = document): Element | null {
+  let active: Element | null = root.activeElement;
+  while (active?.shadowRoot?.activeElement && active.shadowRoot.activeElement !== active) {
+    active = active.shadowRoot.activeElement;
+  }
+  return active;
+}
+
 function focusedLayer(): HTMLElement | null {
   let active = document.activeElement;
-  while (active && !isLayer(active)) active = active.shadowRoot?.activeElement ?? null;
+  while (active && !isLayer(active)) {
+    const next = active.shadowRoot?.activeElement ?? null;
+    if (next === active) return null;
+    active = next;
+  }
   return active;
 }
 

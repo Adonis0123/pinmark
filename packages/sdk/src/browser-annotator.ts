@@ -1,26 +1,35 @@
 import type { AnnotatorPlugin } from '@ua/core';
-import type { MediaTarget, PluginSetting } from '@ua/plugins-builtin';
-import { createBrowserSetup, PLUGIN_CATALOG } from '@ua/plugins-builtin';
-import type { Annotator as CustomAnnotator, CustomAnnotatorOptions } from './create-annotator.js';
-import { createAnnotatorWith } from './create-annotator.js';
+import type { MediaTarget, PageTarget, PluginSetting } from '@ua/plugins-builtin';
+import { createBrowserSetup, findMagneticTarget, PLUGIN_CATALOG } from '@ua/plugins-builtin';
+import type {
+  Annotator as CustomAnnotator,
+  CaptureContext,
+  CustomAnnotatorOptions,
+} from './create-annotator.js';
+import { createAnnotatorWith, hideOverlays } from './create-annotator.js';
 
 /**
- * An `<img>`, `<canvas>` or `<video>` (its current frame), or an image as a `File` or `Blob`. Give
- * `{ element, blob }` when the page shows an image and also has its original file.
+ * An `<img>`, `<canvas>` or `<video>` (its current frame), an image as a `File` or `Blob`,
+ * `{ element, blob }` when the page has both, or a `PageTarget` (`Document` or `{ kind: 'page' }`).
  */
-export type AnnotatorTarget = MediaTarget | Blob;
+export type AnnotatorTarget = MediaTarget | Blob | PageTarget;
 
 export type Annotator = CustomAnnotator<AnnotatorTarget>;
 
 /** The README lists what each one does and its `config`. */
 export type BuiltinPluginId =
   | 'media-element'
+  | 'page-screenshot-display-media'
+  | 'page-screenshot-snapdom'
   | 'dom-hybrid-enricher'
   | 'env-context'
+  | 'console-errors'
+  | 'failed-requests'
   | 'indexeddb-history'
   | 'image-edit-prompt'
   | 'ai-clipboard-som'
   | 'screenshot-export'
+  | 'json-export'
   | 'webhook-multipart';
 
 export type BuiltinSettings = { readonly [Id in BuiltinPluginId]?: PluginSetting };
@@ -61,10 +70,22 @@ function assertKnown(builtins: BuiltinSettings): void {
 export function createAnnotator(options: CreateAnnotatorOptions = {}): Annotator {
   const { builtins = {}, plugins } = options;
   assertKnown(builtins);
+  let captureContext: CaptureContext | null = null;
+  const snapdomSetting = builtins['page-screenshot-snapdom'];
+  const enableSnapdom =
+    snapdomSetting?.enabled ?? (options.snapdom !== undefined);
   const setup = createBrowserSetup({
+    ports: {
+      ...(options.snapdom && { snapdom: options.snapdom }),
+      hideOverlay: () =>
+        hideOverlays(captureContext?.container ?? options.container, captureContext?.document),
+    },
     settings: {
       ...builtins,
       'indexeddb-history': { ...builtins['indexeddb-history'], enabled: keepsHistory(options) },
+      ...(enableSnapdom && {
+        'page-screenshot-snapdom': { ...snapdomSetting, enabled: true },
+      }),
     },
   });
   const [refused] = setup.skipped;
@@ -73,6 +94,8 @@ export function createAnnotator(options: CreateAnnotatorOptions = {}): Annotator
   }
   const environment = options.environment ?? (plugins ? undefined : setup.environment);
   const elements = plugins ? undefined : builtins['dom-hybrid-enricher'];
+  const sourceLocation =
+    elements?.config?.sourceLocation === true || elements?.config?.prodComponentHints === true;
   return createAnnotatorWith<AnnotatorTarget>(
     {
       ...options,
@@ -80,6 +103,21 @@ export function createAnnotator(options: CreateAnnotatorOptions = {}): Annotator
       compositor: options.compositor ?? setup.compositor,
       ...(environment && { environment }),
     },
-    { sourceLocation: elements?.config?.sourceLocation === true },
+    {
+      sourceLocation,
+      resolveMagneticTarget: (point, { container, document: doc }) => {
+        const ignoreHost =
+          container.querySelector('pinmark-annotator') ??
+          doc.querySelector('pinmark-annotator') ??
+          undefined;
+        return findMagneticTarget(point, {
+          document: doc,
+          ...(ignoreHost && { ignoreHost }),
+        });
+      },
+      onCaptureContext: (context) => {
+        captureContext = context;
+      },
+    },
   );
 }

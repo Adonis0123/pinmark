@@ -1,5 +1,7 @@
 import { TAG_NAME, trackLayer } from './layers.js';
 import { CSS } from './styles.js';
+import type { ResolvedTheme, ThemeOption } from './theme.js';
+import { applyTheme } from './theme.js';
 
 type HostElement = HTMLElement & { onDetached?: (() => void) | undefined };
 
@@ -65,6 +67,10 @@ const ISOLATED_EVENTS = [
   'drop',
 ];
 
+export type ShellOptions = {
+  theme?: ThemeOption;
+};
+
 export type Shell = {
   host: HostElement;
   root: ShadowRoot;
@@ -72,12 +78,20 @@ export type Shell = {
   ui: HTMLElement;
   /** Aborted by `remove()`. Attach every listener with it. */
   signal: AbortSignal;
+  /** Switches the host `data-theme` attribute (and `prefers-color-scheme` watcher for `'auto'`). */
+  setTheme(theme: ThemeOption): ResolvedTheme;
   remove(): void;
 };
 
+function isInsideHost(node: EventTarget | null, host: HTMLElement, root: ShadowRoot): boolean {
+  if (!(node instanceof Node)) return false;
+  return node === host || node === root || host.contains(node) || root.contains(node);
+}
+
 export function createShell(
   container: HTMLElement | ShadowRoot,
-  layout: 'fullscreen' | 'inline',
+  layout: 'fullscreen' | 'inline' = 'fullscreen',
+  options?: ShellOptions,
 ): Shell {
   defineElement();
   const host = document.createElement(TAG_NAME) as HostElement;
@@ -105,8 +119,30 @@ export function createShell(
 
   const life = new AbortController();
   const { signal } = life;
+  applyTheme(host, options?.theme ?? 'light', signal);
   for (const type of ISOLATED_EVENTS) {
     host.addEventListener(type, (event) => event.stopPropagation(), { signal });
+  }
+
+  if (layout === 'fullscreen') {
+    // Shield fullscreen shadow inputs from host modal focus traps (Radix, MUI, Antd) that
+    // intercept focusout on document/window and pull focus back into an underlying dialog.
+    window.addEventListener(
+      'focusout',
+      (event) => {
+        const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+        const fromInside =
+          isInsideHost(event.target, host, root) || path.includes(host) || path.includes(root);
+        if (!fromInside) return;
+        const next = event.relatedTarget;
+        const leavingToOutside =
+          next !== null ? !isInsideHost(next, host, root) : document.hasFocus();
+        if (!leavingToOutside) return;
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+      },
+      { capture: true, signal },
+    );
   }
 
   container.append(host);
@@ -126,6 +162,7 @@ export function createShell(
     root,
     ui,
     signal,
+    setTheme: (theme) => applyTheme(host, theme, signal),
     remove: () => {
       life.abort();
       host.onDetached = undefined;

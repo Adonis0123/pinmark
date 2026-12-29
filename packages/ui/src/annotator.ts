@@ -1,12 +1,16 @@
 import type {
+  AnnotationFrame,
   AnnotationSession,
   AnnotationShape,
   BBoxPct,
+  CaptureResult,
   MediaLayout,
   OutputPayload,
   PluginHost,
+  Point,
   PointPct,
   PreparedOutput,
+  Rect,
   SessionAsset,
 } from '@ua/core';
 import {
@@ -19,6 +23,7 @@ import {
   clientPointToPct,
   computeRenderedMediaRect,
   createSession,
+  nudgeShape,
   removeItem,
   removeRedactionMask,
   restoreSession,
@@ -29,13 +34,17 @@ import type { Notice, Tool } from './capsule.js';
 import { createCapsule } from './capsule.js';
 import { downloadBlob, writeClipboard } from './clipboard.js';
 import { h, iconButton, setAttr, wrapTab } from './dom.js';
+import { writeInOrder } from './draft-queue.js';
 import type { NoteEditor } from './editor.js';
 import { createNoteEditor } from './editor.js';
-import { writeInOrder } from './draft-queue.js';
 import { createHistory } from './history.js';
+import type { HoverHighlight, HoverTarget } from './hover-highlight.js';
+import { createHoverHighlight } from './hover-highlight.js';
 import { isImeKey } from './ime.js';
+import type { InspectorPopover } from './inspector.js';
+import { createInspectorPopover } from './inspector.js';
 import { hasMod, historyKey } from './keys.js';
-import { focusUnlessElsewhere, isEventFor } from './layers.js';
+import { deepActiveElement, focusUnlessElsewhere, isEventFor } from './layers.js';
 import type { NoteEdge, NotePlace, NoteSide } from './layout.js';
 import {
   DOCK_CONTENT,
@@ -62,6 +71,7 @@ import {
   exportFilename,
   hasImage,
   imageOf,
+  jsonOf,
   missingFrom,
   nameOf,
   pngOf,
@@ -73,6 +83,8 @@ import {
 import type { SendPreview } from './preview.js';
 import { createSendPreview } from './preview.js';
 import { withoutUncollected } from './restored.js';
+import type { RetakeBar, RetakeEngine } from './retake.js';
+import { createRetakeBar } from './retake.js';
 import { defaultScopeKey } from './scope.js';
 import { createShell } from './shell.js';
 import { stringsFor } from './strings.js';
@@ -84,6 +96,7 @@ import { wordingFor } from './wording.js';
 /** Shorter movements are clicks. */
 const DRAG_THRESHOLD_PX = 4;
 const SAVE_DELAY_MS = 400;
+const NUDGE_COALESCE_MS = 600;
 /** Eight lines. More text scrolls. */
 const NOTE_TEXT_HEIGHT = 172;
 const NOTE_FADE_MS = 100;
@@ -98,6 +111,23 @@ const STORE_NOTICE_MS = 300;
 const STORE_PATIENCE_MS = 5000;
 /** With the layer gone nobody can decide any more, so a store that hangs is given up. */
 const STORE_LIMIT_MS = 30_000;
+
+const PENDING_FRAME_TEXT = {
+  en: {
+    capturing: 'Capturing page screenshot…',
+    capturingShort: 'Capturing…',
+    waitBeforeSend: 'Page screenshot is still capturing. Wait a moment before sending.',
+    failed: 'Page screenshot failed. Retake to capture a valid image.',
+    failedShort: 'Capture failed',
+  },
+  zh: {
+    capturing: '正在截取页面画面…',
+    capturingShort: '截屏中…',
+    waitBeforeSend: '页面截图还在生成中，请稍候再发送。',
+    failed: '页面截屏失败，请重新截屏以获取有效画面。',
+    failedShort: '截屏失败',
+  },
+} as const;
 
 /** Images pasted while no comment was open. They go to the annotation that is opened next. */
 type Held = { files: File[]; el: HTMLElement; release(): void };
@@ -114,6 +144,7 @@ type Drag = {
   id: number;
   start: { x: number; y: number };
   from: PointPct;
+  startTarget: HoverTarget | null;
   moved: boolean;
   /** The press has closed a note. */
   isSwap: boolean;
@@ -128,9 +159,64 @@ const hidesMore = (now: AnnotationSession, before: AnnotationSession): boolean =
     (a) => !masksOf(before).some((b) => a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h),
   );
 
+const maskSignature = (mask: BBoxPct): string => `${mask.x},${mask.y},${mask.w},${mask.h}`;
+
 function outputIdOf(pluginHost: PluginHost, wanted: string | undefined, fallback: string) {
   const ids = pluginHost.list('output').map((plugin) => plugin.id);
   return [wanted, fallback].find((id) => id !== undefined && ids.includes(id));
+}
+
+function targetEdgeMidpoints(target: HoverTarget): readonly Point[] {
+  if (target.edgeMidpoints && target.edgeMidpoints.length === 4) return target.edgeMidpoints;
+  const { x, y, w, h: height } = target.rect;
+  return [
+    { x: x + w / 2, y },
+    { x: x + w, y: y + height / 2 },
+    { x: x + w / 2, y: y + height },
+    { x, y: y + height / 2 },
+  ];
+}
+
+function nearestPoint(point: Point, candidates: readonly Point[]): Point {
+  let best = candidates[0] ?? point;
+  let bestDist = Infinity;
+  for (const candidate of candidates) {
+    const dist = Math.hypot(candidate.x - point.x, candidate.y - point.y);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = candidate;
+    }
+  }
+  return best;
+}
+
+function sameRect(a: Rect, b: Rect): boolean {
+  return a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
+}
+
+function shapesEqual(a: AnnotationShape, b: AnnotationShape): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === 'pin' && b.kind === 'pin') {
+    return a.pointPct.x === b.pointPct.x && a.pointPct.y === b.pointPct.y;
+  }
+  if (a.kind === 'box' && b.kind === 'box') {
+    return (
+      a.bboxPct.x === b.bboxPct.x &&
+      a.bboxPct.y === b.bboxPct.y &&
+      a.bboxPct.w === b.bboxPct.w &&
+      a.bboxPct.h === b.bboxPct.h
+    );
+  }
+  if (a.kind === 'arrow' && b.kind === 'arrow') {
+    return (
+      a.fromPct.x === b.fromPct.x &&
+      a.fromPct.y === b.fromPct.y &&
+      a.toPct.x === b.toPct.x &&
+      a.toPct.y === b.toPct.y &&
+      (a.bend ?? 0) === (b.bend ?? 0)
+    );
+  }
+  return false;
 }
 
 export function mountAnnotator(
@@ -163,12 +249,17 @@ export function mountAnnotator(
     );
   }
 
-  const returnFocusTo = document.activeElement;
-  const shell = createShell(container, layoutMode);
+  const returnFocusTo = deepActiveElement();
+  const shell = createShell(
+    container,
+    layoutMode,
+    options.theme !== undefined ? { theme: options.theme } : undefined,
+  );
   const { root, ui, signal } = shell;
   const strings = stringsFor(options.language);
   ui.lang = strings.locale;
   const { hints, notices } = strings;
+  const pendingText = PENDING_FRAME_TEXT[strings.language];
 
   let tool: Tool = 'annotate';
   let mediaReady = layoutMode === 'inline';
@@ -185,9 +276,16 @@ export function mountAnnotator(
   /** How far the picture has moved so that a docked note does not hide the mark. */
   let shift = 0;
   let drag: Drag | null = null;
+  let previewArrow: { fromPct: PointPct; toPct: PointPct; bend?: number } | null = null;
+  let shapePreview: { key: string; shape: AnnotationShape } | null = null;
+  let lastSelectedId: string | null = null;
   let crop: BBoxPct | null = null;
   let held: Held | null = null;
   let menu: { el: HTMLElement; life: AbortController } | null = null;
+  let inspector: { popover: InspectorPopover; life: AbortController } | null = null;
+  let retake: { bar: RetakeBar; life: AbortController } | null = null;
+  let activeEngine: RetakeEngine | undefined =
+    options.activeRetakeEngine ?? options.retakeEngines?.[0];
   let preview: SendPreview | null = null;
   let confirming = false;
   /** An export is running. Exports are not repeated until it settles or stalls. */
@@ -213,14 +311,37 @@ export function mountAnnotator(
   let closed = false;
   /** The write that still ran when the layer went away. */
   let lastWrite: Promise<unknown> | null = null;
+  let frameGeneration = 0;
+  let pendingFrameState: 'idle' | 'pending' | 'failed' = 'idle';
+  let pendingFrameError: string | null = null;
+  let showingPendingNotice = false;
   let sendId = outputIdOf(pluginHost, options.outputs?.send, 'image-edit-prompt');
   const sendDelivery = () =>
     pluginHost.list('output').find(({ id }) => id === sendId)?.delivery?.();
   const sendWording = () => wordingFor(sendDelivery(), strings);
-  /** Annotations that already left through an export with all they hold, as `itemsKey`. */
-  let exportedItems = '';
+
+  /** Auto-detected masks present on the initial (or latest retaken) frame; excluded from manual dirty state. */
+  let initialMasks: string[] = frame().redactionMasks.map(maskSignature);
+
+  function manualMasks(): BBoxPct[] {
+    const remaining = [...initialMasks];
+    const manual: BBoxPct[] = [];
+    for (const mask of frame().redactionMasks) {
+      const sig = maskSignature(mask);
+      const idx = remaining.indexOf(sig);
+      if (idx !== -1) remaining.splice(idx, 1);
+      else manual.push(mask);
+    }
+    return manual;
+  }
+
   /** Changes when the user edits an annotation, not when enrichment arrives. */
   const itemsKey = () => session.items.map(({ id, revision }) => `${id}:${revision}`).join();
+  /** Counts both annotation edits and manual redaction masks beyond initial auto-detected masks. */
+  const dirtyKey = () => `${itemsKey()}|${manualMasks().map(maskSignature).join(';')}`;
+  /** Work that already left through an export with all it holds, as `dirtyKey`. */
+  let exportedDirty = '|';
+
   const steps = createHistory<AnnotationSession>();
   /** Enrichment and images that are still being decoded. Outputs wait for all of it. */
   const background = new Set<Promise<unknown>>();
@@ -234,6 +355,7 @@ export function mountAnnotator(
     outputIdOf(pluginHost, options.outputs?.screenshot, 'screenshot-export');
   const annotatedOutput = () =>
     outputIdOf(pluginHost, options.outputs?.annotated, 'ai-clipboard-som');
+  const jsonOutput = () => outputIdOf(pluginHost, options.outputs?.json, 'json-export');
   /** The export menu has an entry that gives the picture. */
   const canExportPicture = () =>
     noPicture === null && (screenshotOutput() ?? annotatedOutput()) !== undefined;
@@ -242,6 +364,26 @@ export function mountAnnotator(
     outputId !== undefined && outputId === screenshotOutput();
   /** A lone box would be read as the area to crop, so the whole image travels without items. */
   const wholeImage = (): AnnotationSession => ({ ...session, items: [] });
+
+  const magneticEnabled = () =>
+    options.resolveMagneticTarget !== undefined && options.magneticSnap !== false;
+
+  function resolveSnapPoint(point: Point, altKey: boolean, mode: 'center' | 'edge'): Point | null {
+    if (!magneticEnabled() || altKey || !options.resolveMagneticTarget) return null;
+    const hit = options.resolveMagneticTarget(point);
+    if (!hit || hit.rect.w <= 0 || hit.rect.h <= 0) return null;
+    if (mode === 'center') {
+      return { x: hit.rect.x + hit.rect.w / 2, y: hit.rect.y + hit.rect.h / 2 };
+    }
+    return nearestPoint(point, targetEdgeMidpoints(hit));
+  }
+
+  function clientToClampedPct(point: Point, mediaLayout: MediaLayout): PointPct | null {
+    const clamped = clampToMedia(point, mediaLayout);
+    if (!clamped) return null;
+    const hit = clientPointToPct(clamped, mediaLayout);
+    return hit.ok ? hit.pointPct : null;
+  }
 
   // --- Elements -----------------------------------------------------------------------------
 
@@ -261,6 +403,39 @@ export function mountAnnotator(
       if (key !== DRAFT && !sent) removeAnnotation(key);
     },
     onRemoveMask: (index) => edit(removeRedactionMask(session, frame().id, index)),
+    onShapePreview: (key, shape) => {
+      shapePreview = { key, shape };
+      if (editing?.key === key) editing.shape = shape;
+      render();
+    },
+    onShapeCommit: (key, shape) => {
+      shapePreview = null;
+      if (key === DRAFT) {
+        if (editing?.key === DRAFT) {
+          editing.shape = shape;
+          render();
+        }
+        return;
+      }
+      if (sent) return;
+      lastSelectedId = key;
+      if (editing?.key === key) editing.shape = shape;
+      edit(updateItem(session, key, { shape }, deps));
+      enrich(key);
+    },
+    onNudge: (key, dxPct, dyPct) => {
+      if (sent || editing !== null || key === DRAFT) return;
+      const item = session.items.find((candidate) => candidate.id === key);
+      if (!item) return;
+      const nextShape = nudgeShape(item.shape, dxPct, dyPct);
+      if (shapesEqual(item.shape, nextShape)) return;
+      lastSelectedId = key;
+      forgetDiscarded();
+      steps.pushCoalesced(`nudge:${key}`, session, NUDGE_COALESCE_MS);
+      setSession(updateItem(session, key, { shape: nextShape }, deps));
+      enrich(key);
+    },
+    ...(magneticEnabled() && { resolveSnapPoint }),
   });
   const dragBox = h('div', { class: 'drag', hidden: true });
   const cropBar = h('div', { class: 'crop-bar float', role: 'group', 'aria-label': strings.tools.selected });
@@ -269,29 +444,52 @@ export function mountAnnotator(
     signal,
     strings,
     onTool: (next) => setTool(next),
+    ...(options.onRetake && { onRetake: () => enterRetake() }),
+    onInspect: () => (inspector ? closeInspector() : openInspector()),
     onExport: () => (menu ? closeMenu() : openMenu()),
     onSend: () => openPreview(),
     onClose: () => void requestClose(),
     onDiscard: () => finish('dismissed', false),
     onKeep: () => setConfirming(false),
   });
-  const media = layoutMode === 'fullscreen' ? createMedia() : null;
-  // Screenshots fill the window exactly, so only they keep square corners.
-  if (media && frame().surface.kind === 'media') shell.host.dataset.rounded = '';
-  ui.append(...(media ? [h('div', { class: 'backdrop' }), media] : []), surface);
-  // Last, so that it covers the capsule too.
-  const modal = h('div');
-  ui.append(marks.el, dragBox, overlay, capsule.dock, modal);
+
+  let mediaImg: HTMLImageElement | null = null;
+  let currentMediaUrl: string | null = null;
+  let mediaSwapSeamless = false;
+
+  function revokeMediaUrl(): void {
+    if (currentMediaUrl !== null) {
+      URL.revokeObjectURL(currentMediaUrl);
+      currentMediaUrl = null;
+    }
+  }
+  signal.addEventListener('abort', revokeMediaUrl, { once: true });
+
+  function loadMediaFrame(box: HTMLElement, img: HTMLImageElement, targetFrame: AnnotationFrame, seamless: boolean): void {
+    const { asset, surface: meta } = targetFrame;
+    setAttr(box, 'data-exact', meta.kind === 'viewport');
+    setAttr(shell.host, 'data-rounded', meta.kind === 'media');
+    mediaSwapSeamless = seamless;
+    if (!seamless) {
+      box.dataset.state = 'loading';
+      mediaReady = false;
+    }
+    revokeMediaUrl();
+    const url = asset.kind === 'blob' ? URL.createObjectURL(asset.blob) : asset.url;
+    if (asset.kind === 'blob') currentMediaUrl = url;
+    img.src = url;
+  }
 
   function createMedia(): HTMLElement {
-    const { asset, surface: meta } = frame();
-    const box = h('div', { class: 'media', 'data-state': 'loading', 'data-exact': meta.kind === 'viewport' });
+    const box = h('div', { class: 'media', 'data-state': 'loading' });
     const img = h('img', { alt: '', draggable: 'false' });
-    const url = asset.kind === 'blob' ? URL.createObjectURL(asset.blob) : asset.url;
-    if (asset.kind === 'blob') {
-      signal.addEventListener('abort', () => URL.revokeObjectURL(url), { once: true });
-    }
+    mediaImg = img;
     const settle = (state: 'ready' | 'error') => {
+      if (state === 'error' && mediaSwapSeamless) {
+        mediaSwapSeamless = false;
+        return;
+      }
+      mediaSwapSeamless = false;
       box.dataset.state = state;
       mediaReady = state === 'ready';
       if (state === 'error') {
@@ -301,9 +499,221 @@ export function mountAnnotator(
     };
     img.addEventListener('load', () => settle('ready'), { signal });
     img.addEventListener('error', () => settle('error'), { signal });
-    img.src = url;
     box.append(img);
+    loadMediaFrame(box, img, frame(), false);
     return box;
+  }
+
+  const backdrop = layoutMode === 'fullscreen' ? h('div', { class: 'backdrop' }) : null;
+  const media = layoutMode === 'fullscreen' ? createMedia() : null;
+  const hoverHighlight: HoverHighlight | null =
+    magneticEnabled() && options.resolveMagneticTarget
+      ? createHoverHighlight({
+          resolveTarget: options.resolveMagneticTarget,
+          signal,
+          listenTarget: surface,
+          getOrigin: () => {
+            const box = shell.host.getBoundingClientRect();
+            return { x: box.x, y: box.y };
+          },
+          isActive: () =>
+            mediaReady &&
+            !sent &&
+            !preview &&
+            !retake &&
+            !editing &&
+            !menu &&
+            !confirming &&
+            (!drag || tool === 'arrow') &&
+            (tool === 'annotate' || tool === 'arrow'),
+        })
+      : null;
+
+  ui.append(...(backdrop && media ? [backdrop, media] : []), surface);
+  if (hoverHighlight) ui.append(hoverHighlight.el);
+  // Last, so that it covers the capsule too.
+  const modal = h('div');
+  ui.append(marks.el, dragBox, overlay, capsule.dock, modal);
+
+  // --- Frame replacement (Retake & pendingFrame) -------------------------------------------
+
+  function applyCapturedFrame(
+    captured: CaptureResult,
+    { preserveManualMasks, seamless }: { preserveManualMasks: boolean; seamless: boolean },
+  ): void {
+    if (closed || signal.aborted) return;
+    const prevFrame = frame();
+    const keptManual = preserveManualMasks ? manualMasks() : [];
+    const nextMasks = [...captured.frame.redactionMasks];
+    for (const mask of keptManual) {
+      const sig = maskSignature(mask);
+      if (!nextMasks.some((candidate) => maskSignature(candidate) === sig)) {
+        nextMasks.push(mask);
+      }
+    }
+    const nextFrame: AnnotationFrame = {
+      ...captured.frame,
+      redactionMasks: nextMasks,
+    };
+
+    initialMasks = captured.frame.redactionMasks.map(maskSignature);
+    noPicture = null;
+
+    if (prevFrame.id !== nextFrame.id) {
+      pluginHost.releaseFrame(prevFrame.id);
+      steps.map((snap) => ({
+        ...snap,
+        frames: snap.frames.map((f) => (f.id === prevFrame.id ? { ...f, id: nextFrame.id } : f)),
+        items: snap.items.map((item) =>
+          item.frameId === prevFrame.id ? { ...item, frameId: nextFrame.id } : item,
+        ),
+      }));
+    }
+    if (captured.runtimeCapabilities) {
+      pluginHost.attachFrame({ ...captured, frame: nextFrame }, { target });
+    }
+
+    const updatedItems = session.items.map((item) => {
+      const { cropAsset: _dropped, ...enrichment } = item.enrichment;
+      return { ...item, frameId: nextFrame.id, enrichment };
+    });
+    const nextSession: AnnotationSession = {
+      ...session,
+      revision: session.revision + 1,
+      updatedAt: Date.now(),
+      frames: [nextFrame],
+      items: updatedItems,
+    };
+
+    if (media && mediaImg) {
+      loadMediaFrame(media, mediaImg, nextFrame, seamless);
+    }
+
+    if (!captured.pendingFrame) {
+      pendingFrameState = 'idle';
+      pendingFrameError = null;
+      if (showingPendingNotice) notify(null);
+    }
+    setSession(nextSession);
+    for (const item of nextSession.items) enrich(item.id);
+    if (captured.pendingFrame) watchPendingFrame(captured.pendingFrame);
+  }
+
+  function notifyPendingBlocked(): void {
+    if (pendingFrameState === 'pending') {
+      notify({ tone: 'info', text: pendingText.waitBeforeSend });
+    } else if (pendingFrameState === 'failed') {
+      notify({
+        tone: 'error',
+        text: pendingFrameError ?? pendingText.failed,
+        ...(options.onRetake && {
+          action: { label: strings.toolbar.retake, run: () => enterRetake() },
+        }),
+      });
+    }
+  }
+
+  function watchPendingFrame(pending: Promise<CaptureResult>): void {
+    const gen = ++frameGeneration;
+    pendingFrameState = 'pending';
+    pendingFrameError = null;
+    notify({ tone: 'progress', text: pendingText.capturing });
+    showingPendingNotice = true;
+    render();
+    void pending.then(
+      (upgraded) => {
+        if (closed || signal.aborted || gen !== frameGeneration) return;
+        applyCapturedFrame(upgraded, { preserveManualMasks: true, seamless: true });
+      },
+      (error: unknown) => {
+        if (closed || signal.aborted || gen !== frameGeneration) return;
+        pendingFrameState = 'failed';
+        pendingFrameError = describeError(error, strings);
+        if (preview) closePreview();
+        if (tool === 'crop') setTool('annotate');
+        notify({
+          tone: 'error',
+          text: pendingFrameError,
+          ...(options.onRetake && {
+            action: { label: strings.toolbar.retake, run: () => enterRetake() },
+          }),
+        });
+        render();
+      },
+    );
+  }
+
+  function setCanvasHidden(hidden: boolean): void {
+    if (backdrop) backdrop.hidden = hidden;
+    if (media) media.hidden = hidden;
+    surface.hidden = hidden || layout === null;
+    if (hoverHighlight) {
+      if (hidden) hoverHighlight.clear();
+      hoverHighlight.setEnabled(!hidden);
+    }
+    marks.el.hidden = hidden || layout === null;
+    dragBox.hidden = true;
+    overlay.hidden = hidden || layout === null;
+    capsule.dock.hidden = hidden;
+    shell.host.style.setProperty(
+      'pointer-events',
+      hidden || layoutMode === 'inline' ? 'none' : 'auto',
+      'important',
+    );
+  }
+
+  function exitRetake(): void {
+    if (!retake) return;
+    retake.bar.destroy();
+    retake.life.abort();
+    retake = null;
+    setCanvasHidden(false);
+    render();
+    focusUnlessElsewhere(surface);
+  }
+
+  function enterRetake(): void {
+    if (retake || sent || closing || preview || !options.onRetake) return;
+    if (!settleEditor()) return;
+    closeMenu();
+    closeInspector();
+    setConfirming(false);
+    notify(null);
+    setCanvasHidden(true);
+
+    const retakeLife = new AbortController();
+    const retakeSignal = AbortSignal.any([signal, retakeLife.signal]);
+    const bar = createRetakeBar({
+      strings,
+      signal: retakeSignal,
+      ...(options.retakeEngines && { engines: options.retakeEngines }),
+      ...(activeEngine && { engine: activeEngine }),
+      onEngineChange: (engine) => {
+        activeEngine = engine;
+      },
+      onBack: () => exitRetake(),
+      onCapture: async (engine) => {
+        activeEngine = engine ?? activeEngine;
+        bar.el.hidden = true;
+        try {
+          const captured = await options.onRetake?.(activeEngine);
+          if (closed || signal.aborted) return;
+          if (captured) {
+            frameGeneration += 1;
+            exitRetake();
+            applyCapturedFrame(captured, { preserveManualMasks: false, seamless: false });
+          } else if (retake?.bar === bar) {
+            bar.el.hidden = false;
+          }
+        } catch (error) {
+          if (closed || signal.aborted) return;
+          exitRetake();
+          notify({ tone: 'error', text: describeError(error, strings) });
+        }
+      },
+    });
+    retake = { bar, life: retakeLife };
+    modal.append(bar.el);
   }
 
   // --- Rendering ----------------------------------------------------------------------------
@@ -313,7 +723,7 @@ export function mountAnnotator(
   function currentMarks(): Mark[] {
     const saved = session.items.map(({ id, shape, seq, comment, attachmentIds = [] }) => ({
       key: id,
-      shape,
+      shape: shapePreview?.key === id ? shapePreview.shape : shape,
       seq,
       comment,
       images: attachmentIds.length + (arriving.get(id) ?? 0),
@@ -321,7 +731,8 @@ export function mountAnnotator(
     if (editing?.key !== DRAFT) return saved;
     // It appears together with its note.
     const isInstant = editing.field.el.hasAttribute('data-swap');
-    return [...saved, { key: DRAFT, shape: editing.shape, seq: null, comment: '', images: 0, isInstant }];
+    const draftShape = shapePreview?.key === DRAFT ? shapePreview.shape : editing.shape;
+    return [...saved, { key: DRAFT, shape: draftShape, seq: null, comment: '', images: 0, isInstant }];
   }
 
   /** Little is left beside the buttons of a small window, so those texts have a short form. */
@@ -331,6 +742,13 @@ export function mountAnnotator(
   function hint(): string {
     if (sent) return sendWording().sent;
     if (!mediaReady) return fitting(media?.dataset.state === 'error' ? hints.noImage : hints.loading);
+    if (pendingFrameState === 'pending') {
+      return fitting({ wide: pendingText.capturing, narrow: pendingText.capturingShort });
+    }
+    if (pendingFrameState === 'failed') {
+      return fitting({ wide: pendingText.failed, narrow: pendingText.failedShort });
+    }
+    if (tool === 'arrow') return fitting(hints.arrow);
     if (tool === 'redact') return fitting(hints.blackOut);
     if (tool === 'crop') return fitting(hints.select);
     const count = session.items.length;
@@ -417,8 +835,20 @@ export function mountAnnotator(
     }
   }
 
+  function activeInspectorItemId(): string | null {
+    if (editing && editing.key !== DRAFT) return editing.key;
+    if (lastSelectedId && session.items.some(({ id }) => id === lastSelectedId)) {
+      return lastSelectedId;
+    }
+    return null;
+  }
+
+  function syncInspector(): void {
+    inspector?.popover.update({ session, selectedId: activeInspectorItemId() });
+  }
+
   function render(): void {
-    if (closed) return;
+    if (closed || retake) return;
     const size = viewport();
     layout =
       layoutMode === 'inline' && target ? inlineLayout(target, frame()) : fullscreenLayout(frame(), size);
@@ -446,9 +876,11 @@ export function mountAnnotator(
       marks: currentMarks(),
       masks: frame().redactionMasks,
       masksEditable: tool === 'redact' && !sent,
-      selectable: tool === 'annotate',
-      selected: editing && editing.key !== DRAFT ? editing.key : null,
+      selectable: (tool === 'annotate' || tool === 'arrow') && !sent,
+      draggableBoxes: tool === 'annotate' && !sent,
+      selected: editing ? editing.key : null,
       crop,
+      previewArrow,
       layout,
       viewport: size,
       origin,
@@ -463,12 +895,14 @@ export function mountAnnotator(
       // It always works then, and the bar must not change its width when a note is saved.
       offerPaste: mediaReady && !sent && tool === 'annotate',
       busy: !mediaReady || sent || closing || exporting !== 0,
-      canSend: sendId !== undefined && (count > 0 || isPlain(sendId)),
+      canSend: sendId !== undefined && pendingFrameState === 'idle' && (count > 0 || isPlain(sendId)),
       sendLabel: words.action,
       sendTitle: words.tooltip,
       menuOpen: menu !== null,
+      inspectOpen: inspector !== null,
       confirm: confirming ? fitting(strings.confirm.question) : null,
     });
+    syncInspector();
   }
 
   let frameRequest = 0;
@@ -483,6 +917,7 @@ export function mountAnnotator(
 
   const notify = (notice: Notice | null) => {
     hasPassingNotice = false;
+    showingPendingNotice = false;
     capsule.notify(notice);
   };
 
@@ -617,6 +1052,7 @@ export function mountAnnotator(
     { comment = '', attachments = [] }: { comment?: string; attachments?: SessionAsset[] } = {},
     opening: Opening = {},
   ): void {
+    if (key !== DRAFT) lastSelectedId = key;
     const life = new AbortController();
     const field = createNoteEditor({
       comment,
@@ -661,6 +1097,7 @@ export function mountAnnotator(
   }
 
   function removeAnnotation(id: string): void {
+    if (lastSelectedId === id) lastSelectedId = null;
     edit(removeItem(session, id));
     surface.focus({ preventScroll: true });
   }
@@ -678,16 +1115,16 @@ export function mountAnnotator(
     fading?.finish();
     setAttr(el, 'inert', true);
     const fade = el.animate({ opacity: 0 }, { duration: NOTE_FADE_MS, easing: 'ease-out', fill: 'forwards' });
-    const finish = () => {
+    const finishFade = () => {
       if (fading !== mine) return;
       fading = null;
       el.remove();
       setAttr(el, 'inert', false);
       fade.cancel();
     };
-    const mine = { finish };
+    const mine = { finish: finishFade };
     fading = mine;
-    fade.onfinish = finish;
+    fade.onfinish = finishFade;
     fade.finished.catch(() => undefined);
   }
 
@@ -760,6 +1197,7 @@ export function mountAnnotator(
       itemId = next.items.at(-1)!.id;
       marks.rename(DRAFT, itemId);
     } else next = updateItem(session, key, content, deps);
+    lastSelectedId = itemId;
     hideEditor({ isSwap })?.life.abort();
     arriving.set(itemId, pending.length);
     edit(next);
@@ -834,12 +1272,13 @@ export function mountAnnotator(
     closeMenu();
     crop = null;
     cropBar.remove();
+    previewArrow = null;
     tool = next;
     render();
   }
 
   function addShape(shape: AnnotationShape, isSwap: boolean): void {
-    if (tool === 'annotate') {
+    if (tool === 'annotate' || (tool === 'arrow' && shape.kind === 'arrow')) {
       openEditor(DRAFT, shape, {}, { isSwap });
     } else if (shape.kind === 'box' && tool === 'redact') {
       edit(addRedactionMask(session, frame().id, shape.bboxPct));
@@ -857,7 +1296,7 @@ export function mountAnnotator(
   surface.addEventListener(
     'pointerdown',
     (event) => {
-      if (event.button !== 0 || !event.isPrimary || drag || !mediaReady || sent) return;
+      if (event.button !== 0 || !event.isPrimary || drag || !mediaReady || sent || retake) return;
       // Keeps the focus where the code below puts it, and stops text selection while dragging.
       event.preventDefault();
       closeMenu();
@@ -866,7 +1305,18 @@ export function mountAnnotator(
       const start = pointOf(event);
       const hit = layout && clientPointToPct(start, layout);
       const isSwap = editing !== null;
-      if (hit?.ok) drag = { id: event.pointerId, start, from: hit.pointPct, moved: false, isSwap };
+      if (hit?.ok) {
+        const startTarget =
+          !event.altKey && magneticEnabled() && (tool === 'annotate' || tool === 'arrow')
+            ? (options.resolveMagneticTarget?.(start) ?? null)
+            : null;
+        let from = hit.pointPct;
+        if (tool === 'arrow' && startTarget && layout) {
+          const snapped = nearestPoint(start, targetEdgeMidpoints(startTarget));
+          from = clientToClampedPct(snapped, layout) ?? from;
+        }
+        drag = { id: event.pointerId, start, from, startTarget, moved: false, isSwap };
+      }
       if (!settleEditor({ isSwap: hit?.ok ?? false })) {
         drag = null;
         return;
@@ -891,6 +1341,13 @@ export function mountAnnotator(
     return { bbox, w, h: height };
   }
 
+  function arrowEndPct(event: PointerEvent): PointPct | null {
+    if (!layout) return null;
+    const raw = pointOf(event);
+    const snapped = resolveSnapPoint(raw, event.altKey, 'edge') ?? raw;
+    return clientToClampedPct(snapped, layout);
+  }
+
   surface.addEventListener(
     'pointermove',
     (event) => {
@@ -899,6 +1356,14 @@ export function mountAnnotator(
       drag.moved ||= Math.hypot(event.clientX - start.x, event.clientY - start.y) >= DRAG_THRESHOLD_PX;
       // It would cover what is being drawn.
       if (drag.moved) dropStaying();
+      if (tool === 'arrow') {
+        dragBox.hidden = true;
+        if (!drag.moved) return;
+        const toPct = arrowEndPct(event);
+        previewArrow = toPct ? { fromPct: drag.from, toPct } : null;
+        render();
+        return;
+      }
       const area = drag.moved ? dragArea(event) : null;
       dragBox.hidden = area === null;
       if (!area || !layout) return;
@@ -914,16 +1379,43 @@ export function mountAnnotator(
 
   function endDrag(event: PointerEvent, cancelled: boolean): void {
     if (drag?.id !== event.pointerId) return;
-    const { start, from, isSwap } = drag;
+    const { start, from, startTarget, isSwap } = drag;
     const moved =
       drag.moved || Math.hypot(event.clientX - start.x, event.clientY - start.y) >= DRAG_THRESHOLD_PX;
-    const area = moved ? dragArea(event) : null;
+    const prevArrow = previewArrow;
+    const area = tool !== 'arrow' && moved ? dragArea(event) : null;
+    const toPct = tool === 'arrow' && moved ? (arrowEndPct(event) ?? prevArrow?.toPct ?? null) : null;
     drag = null;
     dragBox.hidden = true;
-    if (!cancelled && area && area.w >= DRAG_THRESHOLD_PX && area.h >= DRAG_THRESHOLD_PX) {
-      addShape({ kind: 'box', bboxPct: area.bbox }, isSwap);
+    previewArrow = null;
+    if (!cancelled && tool === 'arrow') {
+      if (moved && toPct && (toPct.x !== from.x || toPct.y !== from.y)) {
+        addShape({ kind: 'arrow', fromPct: from, toPct }, isSwap);
+      }
+    } else if (!cancelled && area && area.w >= DRAG_THRESHOLD_PX && area.h >= DRAG_THRESHOLD_PX) {
+      let bbox = area.bbox;
+      if (tool === 'annotate' && !event.altKey && startTarget && magneticEnabled() && layout) {
+        const endTarget = options.resolveMagneticTarget?.(pointOf(event)) ?? null;
+        if (endTarget && sameRect(startTarget.rect, endTarget.rect)) {
+          const tl = clientToClampedPct({ x: startTarget.rect.x, y: startTarget.rect.y }, layout);
+          const br = clientToClampedPct(
+            { x: startTarget.rect.x + startTarget.rect.w, y: startTarget.rect.y + startTarget.rect.h },
+            layout,
+          );
+          if (tl && br) bbox = bboxPctFromPoints(tl, br);
+        }
+      }
+      addShape({ kind: 'box', bboxPct: bbox }, isSwap);
     } else if (!cancelled && !moved) {
-      addShape({ kind: 'pin', pointPct: from }, isSwap);
+      let pointPct = from;
+      if (tool === 'annotate' && !event.altKey && startTarget && layout) {
+        const center = {
+          x: startTarget.rect.x + startTarget.rect.w / 2,
+          y: startTarget.rect.y + startTarget.rect.h / 2,
+        };
+        pointPct = clientToClampedPct(center, layout) ?? from;
+      }
+      addShape({ kind: 'pin', pointPct }, isSwap);
     }
     if (staying) fadeOut(staying);
     staying = null;
@@ -948,13 +1440,53 @@ export function mountAnnotator(
   surface.addEventListener(
     'keydown',
     (event) => {
-      if (event.key !== 'Enter' || event.repeat || editing || tool !== 'annotate') return;
-      if (!mediaReady || sent) return;
-      event.preventDefault();
-      openEditor(DRAFT, { kind: 'pin', pointPct: freePoint() }, {}, { isKeyboard: true });
+      if (event.key !== 'Enter' || event.repeat || editing) return;
+      if (!mediaReady || sent || retake) return;
+      if (tool === 'annotate') {
+        event.preventDefault();
+        openEditor(DRAFT, { kind: 'pin', pointPct: freePoint() }, {}, { isKeyboard: true });
+      } else if (tool === 'arrow') {
+        event.preventDefault();
+        openEditor(
+          DRAFT,
+          { kind: 'arrow', fromPct: { x: 35, y: 50 }, toPct: { x: 65, y: 50 } },
+          {},
+          { isKeyboard: true },
+        );
+      }
     },
     { signal },
   );
+
+  // --- Inspector popover -------------------------------------------------------------------------
+
+  function openInspector(): void {
+    if (inspector || sent || closing || retake) return;
+    closeMenu();
+    const life = new AbortController();
+    const popover = createInspectorPopover({
+      session,
+      selectedId: activeInspectorItemId(),
+      strings,
+      signal: AbortSignal.any([signal, life.signal]),
+      onClose: () => closeInspector(),
+    });
+    inspector = { popover, life };
+    notify(null);
+    capsule.above.prepend(popover.el);
+    render();
+    popover.focus();
+  }
+
+  function closeInspector(): void {
+    if (!inspector) return;
+    const hadFocus = inspector.popover.el.contains(root.activeElement);
+    inspector.popover.destroy();
+    inspector.life.abort();
+    inspector = null;
+    render();
+    if (hadFocus) capsule.inspectButton?.focus({ preventScroll: true });
+  }
 
   // --- Deterministic exports ----------------------------------------------------------------------
 
@@ -976,7 +1508,12 @@ export function mountAnnotator(
   /** Must be called synchronously from a click: `start` begins the clipboard write. */
   function runExport({ progress, done, needsPixels, isComplete, hasPicture, start }: Export): void {
     closeMenu();
-    const leaving = itemsKey();
+    if (needsPixels && pendingFrameState !== 'idle') {
+      notifyPendingBlocked();
+      return;
+    }
+    const leavingItems = itemsKey();
+    const leavingDirty = dirtyKey();
     const mine = ++exportRun;
     exporting = mine;
     const release = () => {
@@ -992,12 +1529,12 @@ export function mountAnnotator(
     render();
     work.then(
       () => {
-        if (isComplete) exportedItems = leaving;
+        if (isComplete) exportedDirty = leavingDirty;
         release();
         // Also when a later one is through already: the last to land is what the clipboard holds.
         notify({ tone: 'success', text: done });
         // The words of these very annotations left before, so now nothing is left behind.
-        if (hasPicture && !sent && pictureOwed === leaving && leaving === itemsKey()) {
+        if (hasPicture && !sent && pictureOwed === leavingItems && leavingItems === itemsKey()) {
           markSent();
           void leaveAfter(NEXT_STEP_NOTICE_MS);
         }
@@ -1072,6 +1609,39 @@ export function mountAnnotator(
     });
   }
 
+  function copyJson(outputId: string): void {
+    runExport({
+      progress: notices.preparingText,
+      done: notices.jsonCopied,
+      needsPixels: false,
+      isComplete: !hasReferences(),
+      hasPicture: false,
+      start: (onStalled) =>
+        writeClipboard(
+          'text/plain',
+          asText(prepare(outputId).then(({ payload }) => jsonOf(payload).text)),
+          onStalled,
+        ),
+    });
+  }
+
+  function downloadJson(outputId: string): void {
+    runExport({
+      progress: notices.preparingText,
+      done: notices.jsonDownloaded,
+      needsPixels: false,
+      isComplete: !hasReferences(),
+      hasPicture: false,
+      start: async () => {
+        const { payload } = await prepare(outputId);
+        const { text, filename } = jsonOf(payload);
+        if (!signal.aborted) {
+          downloadBlob(new Blob([text], { type: 'application/json' }), filename);
+        }
+      },
+    });
+  }
+
   /** Not a selected area, which is only a part of the picture. */
   const isWhole = (from: Source | undefined) => from === undefined || from === wholeImage;
 
@@ -1080,7 +1650,7 @@ export function mountAnnotator(
       progress: notices.preparingImage,
       done: notices.imageCopied,
       needsPixels: true,
-      isComplete: false,
+      isComplete: isWhole(from) && session.items.length === 0,
       hasPicture: isWhole(from),
       start: (onStalled) =>
         writeClipboard(
@@ -1101,7 +1671,7 @@ export function mountAnnotator(
       progress: notices.preparingImage,
       done: notices.imageDownloaded,
       needsPixels: true,
-      isComplete: false,
+      isComplete: isWhole(from) && session.items.length === 0,
       hasPicture: isWhole(from),
       start: () => saveImage(outputId, from),
     });
@@ -1143,14 +1713,17 @@ export function mountAnnotator(
   const isPartlyUnchecked = () => (frame().uninspectableRects ?? []).length > 0;
 
   function menuItems(): Pick<Parameters<typeof createMenu>[0], 'groups' | 'note' | 'warning'> {
+    const jsonId = jsonOutput();
     const textIds = textSources(pluginHost.list('output'), {
       text: options.outputs?.text,
       send: sendId,
       screenshot: screenshotOutput(),
+      json: jsonId,
     });
     const annotatedId = annotatedOutput();
     const screenshotId = screenshotOutput();
     const empty = session.items.length === 0;
+    const imageBlocked = noPicture !== null || pendingFrameState !== 'idle';
     const item = (
       name: MenuItem['icon'],
       label: string,
@@ -1182,35 +1755,49 @@ export function mountAnnotator(
       groups: [
         [
           item('text', words.copyText, textIds[0], empty || noText, () => copyText(textIds)),
-          item('comment', words.copyNumbered, annotatedId, empty || noPicture !== null, copyImage),
-          item('download', words.downloadWithText, annotatedId, noPicture !== null, downloadWithText),
+          item('comment', words.copyNumbered, annotatedId, empty || imageBlocked, copyImage),
+          item('download', words.downloadWithText, annotatedId, imageBlocked, downloadWithText),
         ],
         [
-          item('image', words.copyScreenshot, screenshotId, noPicture !== null, (id) =>
+          item('image', words.copyScreenshot, screenshotId, imageBlocked, (id) =>
             copyImage(id, wholeImage),
           ),
-          item('download', words.downloadScreenshot, screenshotId, noPicture !== null, (id) =>
+          item('download', words.downloadScreenshot, screenshotId, imageBlocked, (id) =>
             downloadImage(id, wholeImage),
           ),
-          item('crop', words.select, screenshotId, noPicture !== null, () => setTool('crop')),
+          item('crop', words.select, screenshotId, imageBlocked, () => setTool('crop')),
         ],
+        ...(jsonId !== undefined
+          ? [
+              [
+                item('json', words.copyJson, jsonId, empty, copyJson),
+                item('download', words.downloadJson, jsonId, empty, downloadJson),
+              ],
+            ]
+          : []),
       ],
-      note: noPicture
-        ? noPicture
-        : frame().asset.kind === 'url'
-          ? words.otherSite
-          : empty
-            ? words.empty
-            : hasReferences()
-              ? words.noReferences(sendWording().action)
-              : missing
-                ? words.notInstalled
-                : null,
+      note:
+        pendingFrameState === 'pending'
+          ? pendingText.capturing
+          : pendingFrameState === 'failed'
+            ? (pendingFrameError ?? pendingText.failed)
+            : noPicture
+              ? noPicture
+              : frame().asset.kind === 'url'
+                ? words.otherSite
+                : empty
+                  ? words.empty
+                  : hasReferences()
+                    ? words.noReferences(sendWording().action)
+                    : missing
+                      ? words.notInstalled
+                      : null,
     };
   }
 
   function openMenu(): void {
     if (!settleEditor()) return;
+    closeInspector();
     const life = new AbortController();
     const el = createMenu({ label: strings.menu.name, ...menuItems(), signal: life.signal });
     menu = { el, life };
@@ -1254,9 +1841,14 @@ export function mountAnnotator(
   // --- Sending ----------------------------------------------------------------------------------
 
   function openPreview(): void {
-    if (preview || sent || closing || confirming || !mediaReady || exporting !== 0) return;
+    if (preview || sent || closing || confirming || !mediaReady || exporting !== 0 || retake) return;
+    if (pendingFrameState !== 'idle') {
+      notifyPendingBlocked();
+      return;
+    }
     if (!settleEditor()) return;
     closeMenu();
+    closeInspector();
     if (session.items.length === 0 && !isPlain(sendId)) {
       return notify({ tone: 'info', text: sendWording().addFirst });
     }
@@ -1307,8 +1899,8 @@ export function mountAnnotator(
       return notify({ tone: 'success', text: words.without(nameOf(missing, strings)) });
     }
     // No tick and no time limit: something is still to do, and the notice says what.
-    const menu = strings.toolbar.export;
-    notify({ tone: 'info', text: missing.follows ? words.imageNotYet : words.imageInMenu(menu) });
+    const menuLabel = strings.toolbar.export;
+    notify({ tone: 'info', text: missing.follows ? words.imageNotYet : words.imageInMenu(menuLabel) });
     hasPassingNotice = true;
   }
 
@@ -1400,15 +1992,22 @@ export function mountAnnotator(
     if (confirming === next) return;
     confirming = next;
     render();
+    if (confirming) capsule.focusConfirm();
+    else focusUnlessElsewhere(surface);
   }
 
   async function requestClose(): Promise<void> {
     if (sent) return leave();
     if (closing || preview?.isBusy()) return;
+    if (retake) {
+      exitRetake();
+      return;
+    }
     if (preview) closePreview();
     if (!settleEditor()) return;
     closeMenu();
-    if (options.confirmClose && itemsKey() !== exportedItems) {
+    closeInspector();
+    if (options.confirmClose && dirtyKey() !== exportedDirty) {
       setConfirming(true);
       return;
     }
@@ -1443,10 +2042,20 @@ export function mountAnnotator(
     closed = true;
     dropHeld();
     preview?.close();
+    retake?.bar.destroy();
+    retake?.life.abort();
+    retake = null;
+    inspector?.popover.destroy();
+    inspector?.life.abort();
+    inspector = null;
+    hoverHighlight?.destroy();
     editing?.life.abort();
     discarded?.life.abort();
     menu?.life.abort();
-    const hadFocus = shell.host.matches(':focus') || document.activeElement === shell.host;
+    const hadFocus =
+      shell.host.matches(':focus') ||
+      shell.host.matches(':focus-within') ||
+      document.activeElement === shell.host;
     shell.remove();
     if (hadFocus && returnFocusTo instanceof HTMLElement && returnFocusTo.isConnected) {
       returnFocusTo.focus({ preventScroll: true });
@@ -1470,6 +2079,7 @@ export function mountAnnotator(
     if (preview?.isBusy()) return;
     if (unfinished) keepRest(unfinished);
     else if (preview) closePreview();
+    else if (inspector) closeInspector();
     else if (menu) closeMenu();
     else if (discarded) forgetDiscarded();
     else if (held) {
@@ -1505,6 +2115,8 @@ export function mountAnnotator(
   window.addEventListener(
     'keydown',
     (event) => {
+      // RetakeBar owns its own capture-phase Space/Escape handling while active.
+      if (retake) return;
       if (!isEventFor(shell.host, event)) return;
       const mine = event.composedPath().includes(shell.host);
       if (editing) {
@@ -1521,6 +2133,7 @@ export function mountAnnotator(
         if (isImeKey(event)) return;
         event.preventDefault();
         event.stopImmediatePropagation();
+        if (event.repeat) return;
         back();
         return;
       }
@@ -1546,7 +2159,7 @@ export function mountAnnotator(
   window.addEventListener(
     'paste',
     (event) => {
-      if (preview || sent || !isEventFor(shell.host, event)) return;
+      if (preview || sent || retake || !isEventFor(shell.host, event)) return;
       const path = event.composedPath();
       if (editing && path.includes(editing.field.el)) return;
       if (!path.includes(shell.host) && (layoutMode === 'inline' || isEditable(path[0]))) return;
@@ -1565,7 +2178,7 @@ export function mountAnnotator(
     (event) => {
       if (!hasFiles(event.dataTransfer)) return;
       event.preventDefault();
-      if (event.dataTransfer) event.dataTransfer.dropEffect = preview || sent ? 'none' : 'copy';
+      if (event.dataTransfer) event.dataTransfer.dropEffect = preview || sent || retake ? 'none' : 'copy';
     },
     { signal },
   );
@@ -1574,7 +2187,7 @@ export function mountAnnotator(
     (event) => {
       if (!hasFiles(event.dataTransfer) || event.defaultPrevented) return;
       event.preventDefault();
-      if (preview || sent) return;
+      if (preview || sent || retake) return;
       const files = filesOf(event.dataTransfer);
       if (editing) return editing.field.add(files);
       hold(files);
@@ -1588,9 +2201,12 @@ export function mountAnnotator(
   window.addEventListener(
     'pointerdown',
     (event) => {
+      if (retake) return;
       const path = event.composedPath();
       // The picture and the pins open the next note themselves, the toolbar can be moved meanwhile.
-      const own = editing && [editing.field.el, surface, marks.el, capsule.dock];
+      const own =
+        editing &&
+        [editing.field.el, surface, marks.el, capsule.dock, ...(inspector ? [inspector.popover.el] : [])];
       isPressedOutside = own !== null && !own.some((el) => path.includes(el));
     },
     { capture: true, signal },
@@ -1615,7 +2231,7 @@ export function mountAnnotator(
       (event) => {
         const scrolls = event
           .composedPath()
-          .some((node) => node instanceof Element && node.matches('.payload, .composer'));
+          .some((node) => node instanceof Element && node.matches('.payload, .composer, .inspector-body'));
         if (!scrolls) event.preventDefault();
       },
       { passive: false, signal },
@@ -1627,6 +2243,7 @@ export function mountAnnotator(
   shell.host.onDetached = () => finish('dismissed');
 
   render();
+  if (options.pendingFrame) watchPendingFrame(options.pendingFrame);
   if (options.notice) notify({ tone: 'info', text: options.notice });
   if (layoutMode === 'fullscreen') surface.focus({ preventScroll: true });
   options.onActiveChange?.(true);
@@ -1634,6 +2251,7 @@ export function mountAnnotator(
   let destroyed: Promise<void> | null = null;
   return {
     getSession: () => session,
+    setTheme: (theme) => shell.setTheme(theme),
     destroy: () => (destroyed ??= Promise.resolve(teardown()).then(() => undefined)),
     written: () => writeInOrder(pluginHost, session.scopeKey, async () => undefined),
   };

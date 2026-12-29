@@ -25,11 +25,30 @@ const COMPUTED_STYLES = [
 
 type Confidence = DomMatch['confidence'];
 
+const GENERATED_ID_PREFIX = /^(?::r[0-9a-z]+:|«r|radix-|mui-|headlessui-|rc[_-])/i;
+const LONG_HEX = /[0-9a-f]{8,}/i;
+const GENERATED_SUFFIX = /-(?:[0-9]{6,}|(?=.*[0-9])(?=.*[a-z])[0-9a-z]{6,})$/i;
+
+/**
+ * True for framework-generated or random IDs (React `:r0:`/`«r0»`, Radix, MUI, Headless UI, Antd,
+ * UUIDs, long hex strings, and random alphanumeric suffixes) that are unstable across renders.
+ */
+export function isGeneratedId(name: string): boolean {
+  const trimmed = name.trim();
+  if (trimmed === '') return true;
+  return (
+    GENERATED_ID_PREFIX.test(trimmed) ||
+    LONG_HEX.test(trimmed) ||
+    GENERATED_SUFFIX.test(trimmed)
+  );
+}
+
 /** Path selector from recorded data alone. Starts at the closest ancestor with an id. */
 export function recordedSelector(snapshot: DomSnapshot, index: number): string {
   const node = snapshot.nodes[index];
   if (!node) return '';
-  const id = node.details?.id;
+  const rawId = node.details?.id;
+  const id = rawId && !isGeneratedId(rawId) ? rawId : undefined;
   if (node.parentIndex < 0) return node.tag;
   const own = id ? `#${CSS.escape(id)}` : `${CSS.escape(node.tag)}:nth-of-type(${node.nth})`;
   if (node.inShadow) return recordedSelector(snapshot, node.parentIndex) + SHADOW_STEP + own;
@@ -57,6 +76,7 @@ function shortSelector(element: Element): string | null {
       // The declared type is too narrow: any node with `querySelectorAll` works, and a shadow
       // root has to be passed because the document cannot see into it.
       root: root as unknown as Element,
+      idName: (name) => !isGeneratedId(name),
       attr: (name, value) => isTestId(name) || (name !== 'aria-label' && attr(name, value)),
       timeoutMs: 50,
       maxNumberOfPathChecks: 1000,
@@ -83,12 +103,21 @@ function structuralSelector(element: Element): string {
   return structuralSelector(parent.element) + (parent.inShadow ? SHADOW_STEP : ' > ') + own;
 }
 
-function factFields({ testId, role, ariaLabel, text }: ElementFacts) {
+function factFields({
+  testId,
+  role,
+  ariaLabel,
+  text,
+  textTruncated,
+  interactiveState,
+}: ElementFacts) {
   return {
     ...(testId && { testId }),
     ...(role && { role }),
     ...(ariaLabel && { ariaLabel }),
     ...(text && { textSnippet: text }),
+    ...(textTruncated && { textTruncated: true as const }),
+    ...(interactiveState && Object.keys(interactiveState).length > 0 && { interactiveState }),
   };
 }
 

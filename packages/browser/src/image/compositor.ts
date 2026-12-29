@@ -1,4 +1,4 @@
-import type { ImageAsset, ImageCompositor, RedactionMaskRect } from '@ua/core';
+import type { ArrowCurve, ImageAsset, ImageCompositor, Point, RedactionMaskRect } from '@ua/core';
 import { ImageUnreadableError } from './errors.js';
 import { layoutMarks, MARK_COLOR, MARK_OUTLINE_COLOR } from './marks.js';
 import type { MarkLayout } from './marks.js';
@@ -69,6 +69,55 @@ function strokeTwice(ctx: OffscreenCanvasRenderingContext2D, mark: MarkLayout, p
   }
 }
 
+function strokePathTwice(ctx: OffscreenCanvasRenderingContext2D, mark: MarkLayout, path: Path2D) {
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (const [color, width] of [
+    [MARK_OUTLINE_COLOR, mark.lineWidth + mark.outline * 2],
+    [MARK_COLOR, mark.lineWidth],
+  ] as const) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.stroke(path);
+  }
+}
+
+function arrowWings(arrow: ArrowCurve): [Point, Point] {
+  const leftAngle = arrow.endAngleRad + Math.PI - arrow.headSpreadRad;
+  const rightAngle = arrow.endAngleRad + Math.PI + arrow.headSpreadRad;
+  return [
+    {
+      x: arrow.end.x + Math.cos(leftAngle) * arrow.headLength,
+      y: arrow.end.y + Math.sin(leftAngle) * arrow.headLength,
+    },
+    {
+      x: arrow.end.x + Math.cos(rightAngle) * arrow.headLength,
+      y: arrow.end.y + Math.sin(rightAngle) * arrow.headLength,
+    },
+  ];
+}
+
+function traceArrow(target: Pick<Path2D, 'moveTo' | 'lineTo' | 'quadraticCurveTo'>, arrow: ArrowCurve): void {
+  target.moveTo(arrow.start.x, arrow.start.y);
+  target.quadraticCurveTo(arrow.control.x, arrow.control.y, arrow.end.x, arrow.end.y);
+  if (arrow.headLength > 0) {
+    const [left, right] = arrowWings(arrow);
+    target.moveTo(left.x, left.y);
+    target.lineTo(arrow.end.x, arrow.end.y);
+    target.lineTo(right.x, right.y);
+  }
+}
+
+function drawArrow(ctx: OffscreenCanvasRenderingContext2D, mark: MarkLayout, arrow: ArrowCurve): void {
+  if (typeof Path2D === 'function') {
+    const path = new Path2D();
+    traceArrow(path, arrow);
+    strokePathTwice(ctx, mark, path);
+    return;
+  }
+  strokeTwice(ctx, mark, () => traceArrow(ctx, arrow));
+}
+
 function drawLabel(ctx: OffscreenCanvasRenderingContext2D, mark: MarkLayout): void {
   const { cx, cy, r } = mark.label;
   for (const [color, radius] of [
@@ -93,7 +142,7 @@ function drawLabel(ctx: OffscreenCanvasRenderingContext2D, mark: MarkLayout): vo
 
 function drawMarks(ctx: OffscreenCanvasRenderingContext2D, marks: readonly MarkLayout[]): void {
   for (const mark of marks) {
-    const { box, leader } = mark;
+    const { box, leader, arrow } = mark;
     if (box) strokeTwice(ctx, mark, () => ctx.rect(box.x, box.y, box.w, box.h));
     if (leader) {
       strokeTwice(ctx, mark, () => {
@@ -101,6 +150,7 @@ function drawMarks(ctx: OffscreenCanvasRenderingContext2D, marks: readonly MarkL
         ctx.lineTo(leader.to.x, leader.to.y);
       });
     }
+    if (arrow) drawArrow(ctx, mark, arrow);
   }
   for (const mark of marks) drawLabel(ctx, mark);
 }

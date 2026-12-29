@@ -84,6 +84,49 @@ describe('createDomHitPort', () => {
       });
     }
   });
+
+  it('resolves both arrow endpoints and forwards allowProdReact for production React fibers', async () => {
+    function HeroCard() {
+      return null;
+    }
+    Object.defineProperty(image, '__reactFiber$prod', {
+      value: { type: HeroCard, memoizedProps: { variant: 'elevated' }, return: null },
+      enumerable: true,
+      configurable: true,
+    });
+    const port = createDomHitPort();
+    const prepared = port.prepare(image);
+
+    const withoutProd = await port.resolveAt(pin(50, 50), {
+      snapshot: prepared,
+      includeSource: true,
+      signal: never,
+    });
+    expect(withoutProd.status === 'matched' ? withoutProd.matches[0]?.source : null).toBeUndefined();
+
+    const withProd = await port.resolveArrowEnds!(
+      { kind: 'arrow', fromPct: { x: 25, y: 50 }, toPct: { x: 75, y: 50 } },
+      { snapshot: prepared, includeSource: true, allowProdReact: true, signal: never },
+    );
+    expect(withProd.dom).toMatchObject({
+      status: 'matched',
+      matches: [
+        {
+          tagName: 'img',
+          source: {
+            framework: 'react',
+            componentStack: ['HeroCard'],
+            propKeys: ['variant'],
+            safeProps: { variant: 'elevated' },
+          },
+        },
+      ],
+    });
+    expect(withProd.toDom).toMatchObject({
+      status: 'matched',
+      matches: [{ tagName: 'img' }],
+    });
+  });
 });
 
 describe('createBrowserSetup', () => {

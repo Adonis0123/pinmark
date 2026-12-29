@@ -46,6 +46,7 @@ export function createOutbox(body: HTMLElement) {
       parts.push(...references(payload.attachments));
     }
     if (payload.kind === 'text' || payload.kind === 'bundle') parts.push(make('pre', payload.text));
+    if (payload.kind === 'json') parts.push(make('pre', JSON.stringify(payload.data, null, 2)));
     if (payload.kind === 'multipart') {
       const attached = payload.files.filter((file) => file.assetId !== undefined);
       const own = payload.files.filter((file) => file.assetId === undefined);

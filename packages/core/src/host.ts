@@ -21,6 +21,7 @@ import {
   findEnvContext,
   formatAnnotatedMarkdown,
   formatImageEditPrompt,
+  formatSessionJson,
   selectItems,
 } from './formatters.js';
 import type { RedactionLedger, RedactionRules } from './redact.js';
@@ -475,7 +476,7 @@ export function createPluginHost(options: PluginHostOptions): PluginHost {
     const frozenItem = snapshot(item);
     const frozenFrame = snapshot(frame);
     // Shared single-value fields: the plugin registered first wins, whatever the finish order.
-    const owners: { dom?: number; cropAsset?: number } = {};
+    const owners: { dom?: number; toDom?: number; cropAsset?: number } = {};
 
     const runOne = async (plugin: EnricherPlugin, rank: number): Promise<EnrichmentOutcome> => {
       const { controller, release } = linkSignals([request.signal, lifetime.signal]);
@@ -501,7 +502,7 @@ export function createPluginHost(options: PluginHostOptions): PluginHost {
           signal,
         });
         const patch = { ...(await untilAborted(Promise.resolve(work), signal)) };
-        for (const field of ['dom', 'cropAsset'] as const) {
+        for (const field of ['dom', 'toDom', 'cropAsset'] as const) {
           if (patch[field] && (owners[field] ?? Infinity) < rank) delete patch[field];
         }
         const result = applyEnrichment(
@@ -510,7 +511,9 @@ export function createPluginHost(options: PluginHostOptions): PluginHost {
           deps,
         );
         if (!result.applied) return { pluginId: plugin.id, status: result.reason };
-        for (const field of ['dom', 'cropAsset'] as const) if (patch[field]) owners[field] = rank;
+        for (const field of ['dom', 'toDom', 'cropAsset'] as const) {
+          if (patch[field]) owners[field] = rank;
+        }
         request.commit(result.session);
         return { pluginId: plugin.id, status: 'applied' };
       } catch (cause) {
@@ -624,6 +627,7 @@ export function createPluginHost(options: PluginHostOptions): PluginHost {
         fenceUntrusted,
         formatImageEditPrompt,
         formatAnnotatedMarkdown: (s, opts) => formatAnnotatedMarkdown(s, { ...opts, ...rules }),
+        formatSessionJson: (s, opts) => formatSessionJson(s, { ...opts, ...rules }),
       },
       images,
       attachments,

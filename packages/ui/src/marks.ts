@@ -1,12 +1,41 @@
-import type { AnnotationSession, BBoxPct, MediaLayout, Rect } from '@ua/core';
-import { bboxPctToClientRect, computeVisibleMediaRect, pctToClientPoint } from '@ua/core';
+import type {
+  AnnotationSession,
+  ArrowCurve,
+  ArrowShape,
+  BBoxPct,
+  BoxCorner,
+  MediaLayout,
+  Point,
+  PointPct,
+  Rect,
+} from '@ua/core';
+import {
+  arrowQuadraticPoints,
+  bboxPctToClientRect,
+  clientPointToPct,
+  computeVisibleMediaRect,
+  flipArrow,
+  MAX_ARROW_BEND,
+  MIN_BOX_PCT,
+  nudgeShape,
+  pctToClientPoint,
+  resizeBox,
+} from '@ua/core';
 import { h, icon, iconButton, setAttr } from './dom.js';
 import type { Size } from './layout.js';
+import { clampToMedia } from './layout.js';
 import type { Strings } from './strings.js';
 
 const PIN = 28;
+const DRAG_THRESHOLD_PX = 4;
+const ARROW_HEAD_LENGTH_PX = 14;
+const ARROW_STROKE_WIDTH_PX = 3;
+const ARROW_HALO_WIDTH_PX = 6.5;
+const FLIP_OFFSET_PX = 24;
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const CORNERS: readonly BoxCorner[] = ['nw', 'ne', 'sw', 'se'];
 
-/** Key of the pin or box that has no comment yet. */
+/** Key of the pin, box or arrow that has no comment yet. */
 export const DRAFT = 'draft';
 
 export type MarkShape = AnnotationSession['items'][number]['shape'];
@@ -27,8 +56,12 @@ export type MarksState = {
   masksEditable: boolean;
   /** False lets drags of the other tools start on top of a pin. */
   selectable: boolean;
+  /** Allows dragging boxes by their body (disabled in arrow tool so arrows can start inside boxes). */
+  draggableBoxes?: boolean;
   selected: string | null;
   crop: BBoxPct | null;
+  /** Live arrow currently being drawn on the canvas. */
+  previewArrow?: { fromPct: PointPct; toPct: PointPct; bend?: number } | null;
   layout: MediaLayout | null;
   viewport: Size;
   /** Client position of the layer, normally 0,0. */
@@ -46,6 +79,34 @@ export type MarksLayer = {
   press(key: string): void;
 };
 
+export type MarksLayerOptions = {
+  signal: AbortSignal;
+  strings: Strings;
+  onSelect(key: string, isKeyboard: boolean): void;
+  /** Delete or Backspace on a focused pin. */
+  onRemove(key: string): void;
+  onRemoveMask(index: number): void;
+  /** Live preview during drag, resize or bend (before commit). */
+  onShapePreview?(key: string, shape: MarkShape): void;
+  /** Finalized shape change after drag, resize, bend double-click or arrow flip. */
+  onShapeCommit?(key: string, shape: MarkShape, before: MarkShape): void;
+  /** Keyboard arrow-key nudge on a focused mark (`0.5%` or `5%` with Shift). */
+  onNudge?(key: string, dxPct: number, dyPct: number): void;
+  /** Optional magnetic snap resolver for pin/arrow drags (bypassed when Alt is held). */
+  resolveSnapPoint?(point: Point, altKey: boolean, mode: 'center' | 'edge'): Point | null;
+};
+
+function svgEl<K extends keyof SVGElementTagNameMap>(
+  tag: K,
+  attrs: Record<string, string | number | undefined> = {},
+): SVGElementTagNameMap[K] {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [name, value] of Object.entries(attrs)) {
+    if (value !== undefined) el.setAttribute(name, String(value));
+  }
+  return el;
+}
+
 function moveTo(el: HTMLElement, x: number, y: number): void {
   el.style.transform = `translate(${x}px, ${y}px)`;
 }
@@ -56,9 +117,50 @@ function fitTo(el: HTMLElement, rect: Rect): void {
   el.style.height = `${rect.h}px`;
 }
 
-/** Point the bubble tail touches: the pin itself, or the top left corner of a box. */
+/** SVG path data for an `ArrowCurve`, matching `@ua/browser`'s Canvas 2D compositor 1:1. */
+export function arrowPathD(curve: ArrowCurve): string {
+  let d = `M ${curve.start.x} ${curve.start.y} Q ${curve.control.x} ${curve.control.y} ${curve.end.x} ${curve.end.y}`;
+  if (curve.headLength > 0) {
+    const leftAngle = curve.endAngleRad + Math.PI - curve.headSpreadRad;
+    const rightAngle = curve.endAngleRad + Math.PI + curve.headSpreadRad;
+    const lx = curve.end.x + Math.cos(leftAngle) * curve.headLength;
+    const ly = curve.end.y + Math.sin(leftAngle) * curve.headLength;
+    const rx = curve.end.x + Math.cos(rightAngle) * curve.headLength;
+    const ry = curve.end.y + Math.sin(rightAngle) * curve.headLength;
+    d += ` M ${lx} ${ly} L ${curve.end.x} ${curve.end.y} L ${rx} ${ry}`;
+  }
+  return d;
+}
+
+function quadExtrema1D(p0: number, p1: number, p2: number): [number, number] {
+  const values = [p0, p2, 0.25 * p0 + 0.5 * p1 + 0.25 * p2];
+  const denom = p0 - 2 * p1 + p2;
+  if (denom !== 0) {
+    const t = (p0 - p1) / denom;
+    if (t > 0 && t < 1) {
+      const mt = 1 - t;
+      values.push(mt * mt * p0 + 2 * mt * t * p1 + t * t * p2);
+    }
+  }
+  return [Math.min(...values), Math.max(...values)];
+}
+
+/** Tight client-pixel bounding box of the rendered quadratic Bézier arrow curve. */
+function arrowClientRect(shape: ArrowShape, layout: MediaLayout): Rect {
+  const start = pctToClientPoint(shape.fromPct, layout);
+  const end = pctToClientPoint(shape.toPct, layout);
+  const curve = arrowQuadraticPoints(start, end, shape.bend ?? 0, {
+    headLength: ARROW_HEAD_LENGTH_PX,
+  });
+  const [minX, maxX] = quadExtrema1D(curve.start.x, curve.control.x, curve.end.x);
+  const [minY, maxY] = quadExtrema1D(curve.start.y, curve.control.y, curve.end.y);
+  return { x: minX, y: minY, w: Math.max(0, maxX - minX), h: Math.max(0, maxY - minY) };
+}
+
+/** Point the bubble tail touches: the pin itself, the box rect, or the arrow bounding rect. */
 export function anchorRect(shape: MarkShape, layout: MediaLayout): Rect {
   if (shape.kind === 'box') return bboxPctToClientRect(shape.bboxPct, layout);
+  if (shape.kind === 'arrow') return arrowClientRect(shape, layout);
   const { x, y } = pctToClientPoint(shape.pointPct, layout);
   return { x, y: y - PIN, w: PIN, h: PIN };
 }
@@ -69,22 +171,66 @@ function badgeAt(tip: { x: number; y: number }, viewport: Size): Rect {
   return { x, y: tip.y - PIN < 0 ? tip.y : tip.y - PIN, w: PIN, h: PIN };
 }
 
+function unionRect(a: Rect, b: Rect): Rect {
+  const x = Math.min(a.x, b.x);
+  const y = Math.min(a.y, b.y);
+  const right = Math.max(a.x + a.w, b.x + b.w);
+  const bottom = Math.max(a.y + a.h, b.y + b.h);
+  return { x, y, w: right - x, h: bottom - y };
+}
+
 /** Everything a note must not cover, and the badge alone. */
 export function markBounds(
   shape: MarkShape,
   layout: MediaLayout,
   viewport: Size,
 ): { all: Rect; badge: Rect } {
-  const rect = anchorRect(shape, layout);
   if (shape.kind === 'pin') {
+    const rect = anchorRect(shape, layout);
     const badge = badgeAt({ x: rect.x, y: rect.y + PIN }, viewport);
     return { all: badge, badge };
   }
+  if (shape.kind === 'arrow') {
+    const from = pctToClientPoint(shape.fromPct, layout);
+    const badge = badgeAt(from, viewport);
+    const bounds = anchorRect(shape, layout);
+    return { all: unionRect(bounds, badge), badge };
+  }
+  const rect = anchorRect(shape, layout);
   const badge = badgeAt(rect, viewport);
-  const x = Math.min(rect.x, badge.x);
-  const y = Math.min(rect.y, badge.y);
-  const w = Math.max(rect.x + rect.w, badge.x + PIN) - x;
-  return { all: { x, y, w, h: Math.max(rect.y + rect.h, badge.y + PIN) - y }, badge };
+  return { all: unionRect(rect, badge), badge };
+}
+
+function shapesEqual(a: MarkShape, b: MarkShape): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === 'pin' && b.kind === 'pin') {
+    return a.pointPct.x === b.pointPct.x && a.pointPct.y === b.pointPct.y;
+  }
+  if (a.kind === 'box' && b.kind === 'box') {
+    return (
+      a.bboxPct.x === b.bboxPct.x &&
+      a.bboxPct.y === b.bboxPct.y &&
+      a.bboxPct.w === b.bboxPct.w &&
+      a.bboxPct.h === b.bboxPct.h
+    );
+  }
+  if (a.kind === 'arrow' && b.kind === 'arrow') {
+    return (
+      a.fromPct.x === b.fromPct.x &&
+      a.fromPct.y === b.fromPct.y &&
+      a.toPct.x === b.toPct.x &&
+      a.toPct.y === b.toPct.y &&
+      (a.bend ?? 0) === (b.bend ?? 0)
+    );
+  }
+  return false;
+}
+
+function clientToClampedPct(point: Point, layout: MediaLayout): PointPct | null {
+  const clamped = clampToMedia(point, layout);
+  if (!clamped) return null;
+  const hit = clientPointToPct(clamped, layout);
+  return hit.ok ? hit.pointPct : null;
 }
 
 /** Enough for what fits into the hint, however long the note is. */
@@ -96,55 +242,651 @@ const HINT_WIDTH = 276;
 const shorten = (text: string, length: number): string =>
   text.length > length ? `${text.slice(0, length).trimEnd()}…` : text;
 
-export function createMarksLayer(options: {
-  signal: AbortSignal;
-  strings: Strings;
-  onSelect(key: string, isKeyboard: boolean): void;
-  /** Delete or Backspace on a focused pin. */
-  onRemove(key: string): void;
-  onRemoveMask(index: number): void;
-}): MarksLayer {
+export function createMarksLayer(options: MarksLayerOptions): MarksLayer {
   const { signal } = options;
   const words = options.strings.pins;
+  const toolWords = options.strings.tools;
   const maskLayer = h('div');
   const cropClip = h('div', { class: 'crop-clip', hidden: true });
   const cropFrame = h('div', { class: 'crop' });
   cropClip.append(cropFrame);
-  const markLayer = h('div', { role: 'group', 'aria-label': words.list });
+  const arrowSvg = svgEl('svg', { class: 'arrow-layer', 'aria-hidden': 'true' });
+  const previewGroup = svgEl('g', { class: 'arrow-group arrow-preview' });
+  const previewHalo = svgEl('path', {
+    class: 'arrow-halo',
+    'stroke-width': ARROW_HALO_WIDTH_PX,
+  });
+  const previewStroke = svgEl('path', {
+    class: 'arrow-stroke',
+    'stroke-width': ARROW_STROKE_WIDTH_PX,
+  });
+  previewGroup.append(previewHalo, previewStroke);
+  previewGroup.style.display = 'none';
+  arrowSvg.append(previewGroup);
+  const markLayer = h('div', { role: 'group', 'aria-label': words.list }, arrowSvg);
   const el = h('div', { class: 'marks' }, maskLayer, cropClip, markLayer);
-  type MarkNode = { pin: HTMLButtonElement; bubble: HTMLElement; note: HTMLElement; box: HTMLElement | null; content: string; name: string };
+
+  type ArrowNodes = {
+    group: SVGGElement;
+    halo: SVGPathElement;
+    stroke: SVGPathElement;
+    hit: SVGPathElement;
+    fromHandle: HTMLButtonElement;
+    toHandle: HTMLButtonElement;
+    bendHandle: HTMLButtonElement;
+    flipBtn: HTMLButtonElement;
+  };
+  type MarkNode = {
+    pin: HTMLButtonElement;
+    bubble: HTMLElement;
+    note: HTMLElement;
+    box: HTMLElement | null;
+    resizeHandles: HTMLButtonElement[];
+    arrow: ArrowNodes | null;
+    shape: MarkShape;
+    suppressClick: boolean;
+    content: string;
+    name: string;
+  };
   const nodes = new Map<string, MarkNode>();
 
-  function nodeFor(mark: Mark) {
+  let latestLayout: MediaLayout | null = null;
+  let latestSelectable = true;
+  let latestDraggableBoxes = true;
+  let latestSelected: string | null = null;
+  let focusedKey: string | null = null;
+
+  function startPointerDrag(
+    target: Element,
+    down: PointerEvent,
+    handlers: {
+      onMove(event: PointerEvent): void;
+      onEnd(event: PointerEvent, cancelled: boolean): void;
+    },
+  ): void {
+    const { pointerId } = down;
+    const dragLife = new AbortController();
+    const dragSignal = AbortSignal.any([signal, dragLife.signal]);
+    let lastMove: PointerEvent | null = null;
+    let done = false;
+
+    target.setPointerCapture?.(pointerId);
+
+    const onMove = (event: Event) => {
+      const pe = event as PointerEvent;
+      if (done || pe.pointerId !== pointerId || pe === lastMove) return;
+      lastMove = pe;
+      handlers.onMove(pe);
+    };
+    const finish = (cancelled: boolean) => (event: Event) => {
+      const pe = event as PointerEvent;
+      if (done || pe.pointerId !== pointerId) return;
+      done = true;
+      dragLife.abort();
+      handlers.onEnd(pe, cancelled);
+    };
+
+    for (const host of [target, window]) {
+      host.addEventListener('pointermove', onMove, { signal: dragSignal });
+      host.addEventListener('pointerup', finish(false), { signal: dragSignal });
+      host.addEventListener('pointercancel', finish(true), { signal: dragSignal });
+    }
+  }
+
+  function refreshHandleVisibility(): void {
+    for (const [key, node] of nodes) {
+      const show = latestSelectable && (key === latestSelected || key === focusedKey);
+      for (const handle of node.resizeHandles) handle.hidden = !show;
+      if (node.arrow) {
+        node.arrow.fromHandle.hidden = !show;
+        node.arrow.toHandle.hidden = !show;
+        node.arrow.bendHandle.hidden = !show;
+        node.arrow.flipBtn.hidden = !show;
+      }
+    }
+  }
+
+  function keyOfTarget(target: EventTarget | null): string | null {
+    if (!(target instanceof Node)) return null;
+    for (const [key, node] of nodes) {
+      if (
+        node.pin.contains(target) ||
+        node.box?.contains(target) ||
+        node.resizeHandles.some((handle) => handle.contains(target)) ||
+        (node.arrow &&
+          (node.arrow.fromHandle.contains(target) ||
+            node.arrow.toHandle.contains(target) ||
+            node.arrow.bendHandle.contains(target) ||
+            node.arrow.flipBtn.contains(target)))
+      ) {
+        return key;
+      }
+    }
+    return null;
+  }
+
+  markLayer.addEventListener(
+    'focusin',
+    (event) => {
+      focusedKey = keyOfTarget(event.target);
+      refreshHandleVisibility();
+    },
+    { signal },
+  );
+  markLayer.addEventListener(
+    'focusout',
+    (event) => {
+      const next = keyOfTarget(event.relatedTarget);
+      if (next !== focusedKey) {
+        focusedKey = next;
+        refreshHandleVisibility();
+      }
+    },
+    { signal },
+  );
+
+  function nodeFor(mark: Mark): MarkNode {
     const existing = nodes.get(mark.key);
-    if (existing) return existing;
+    if (existing && existing.shape.kind === mark.shape.kind) return existing;
+    if (existing) drop(mark.key);
+
     const bubble = h('span', { class: 'bubble' });
     const note = h('span', { class: 'pin-note' });
     const pin = h('button', { type: 'button', class: 'pin' }, bubble, note);
     setAttr(pin, 'data-instant', mark.isInstant ?? false);
+
     const box = mark.shape.kind === 'box' ? h('div', { class: 'box' }) : null;
-    const node: MarkNode = { pin, bubble, note, box, content: '', name: '' };
-    // Looked up at click time, because `rename` changes the key of a saved draft.
+    const resizeHandles: HTMLButtonElement[] = box
+      ? CORNERS.map((corner) =>
+          h('button', {
+            type: 'button',
+            class: 'resize-handle',
+            'data-corner': corner,
+            'aria-label': toolWords.resizeArea,
+            hidden: true,
+          }),
+        )
+      : [];
+    if (box) box.append(...resizeHandles);
+
+    let arrow: ArrowNodes | null = null;
+    if (mark.shape.kind === 'arrow') {
+      const halo = svgEl('path', { class: 'arrow-halo', 'stroke-width': ARROW_HALO_WIDTH_PX });
+      const stroke = svgEl('path', {
+        class: 'arrow-stroke',
+        'stroke-width': ARROW_STROKE_WIDTH_PX,
+      });
+      const hit = svgEl('path', { class: 'arrow-hit' });
+      const group = svgEl('g', { class: 'arrow-group' });
+      group.append(halo, stroke, hit);
+      const fromHandle = h('button', {
+        type: 'button',
+        class: 'arrow-handle',
+        'data-handle': 'from',
+        'aria-label': toolWords.moveArrowStart,
+        hidden: true,
+      });
+      const toHandle = h('button', {
+        type: 'button',
+        class: 'arrow-handle',
+        'data-handle': 'to',
+        'aria-label': toolWords.moveArrowEnd,
+        hidden: true,
+      });
+      const bendHandle = h('button', {
+        type: 'button',
+        class: 'arrow-handle',
+        'data-handle': 'bend',
+        'aria-label': toolWords.bendArrow,
+        title: toolWords.bendArrow,
+        hidden: true,
+      });
+      const flipBtn = h(
+        'button',
+        {
+          type: 'button',
+          class: 'arrow-flip',
+          'aria-label': toolWords.flipArrow,
+          title: toolWords.flipArrow,
+          hidden: true,
+        },
+        icon('flip'),
+      );
+      arrow = { group, halo, stroke, hit, fromHandle, toHandle, bendHandle, flipBtn };
+    }
+
+    const node: MarkNode = {
+      pin,
+      bubble,
+      note,
+      box,
+      resizeHandles,
+      arrow,
+      shape: mark.shape,
+      suppressClick: false,
+      content: '',
+      name: '',
+    };
+
+    // Looked up at event time, because `rename` changes the key of a saved draft.
     const withKey = (run: (key: string) => void) => {
       const key = [...nodes].find(([, value]) => value === node)?.[0];
       if (key !== undefined) run(key);
     };
+
     pin.addEventListener(
       'click',
-      (event) => withKey((key) => options.onSelect(key, event.detail === 0)),
+      (event) => {
+        if (node.suppressClick && event.detail !== 0) {
+          node.suppressClick = false;
+          return;
+        }
+        node.suppressClick = false;
+        withKey((key) => options.onSelect(key, event.detail === 0));
+      },
       { signal },
     );
+
+    pin.addEventListener(
+      'pointerdown',
+      (event) => {
+        if (
+          event.button !== 0 ||
+          !event.isPrimary ||
+          !latestSelectable ||
+          !latestLayout ||
+          node.shape.kind !== 'pin' ||
+          !options.onShapeCommit
+        ) {
+          return;
+        }
+        event.stopPropagation();
+        const startClient = { x: event.clientX, y: event.clientY };
+        const startShape = node.shape;
+        let moved = false;
+        let latest: MarkShape = startShape;
+        startPointerDrag(pin, event, {
+          onMove(pe) {
+            if (
+              !moved &&
+              Math.hypot(pe.clientX - startClient.x, pe.clientY - startClient.y) < DRAG_THRESHOLD_PX
+            ) {
+              return;
+            }
+            moved = true;
+            setAttr(pin, 'data-dragging', true);
+            const raw = { x: pe.clientX, y: pe.clientY };
+            const snapped = options.resolveSnapPoint?.(raw, pe.altKey, 'center') ?? raw;
+            const pct = latestLayout && clientToClampedPct(snapped, latestLayout);
+            if (!pct) return;
+            latest = { kind: 'pin', pointPct: pct };
+            withKey((key) => options.onShapePreview?.(key, latest));
+          },
+          onEnd(_pe, cancelled) {
+            setAttr(pin, 'data-dragging', false);
+            if (!moved) return;
+            node.suppressClick = true;
+            setTimeout(() => {
+              node.suppressClick = false;
+            }, 0);
+            withKey((key) => {
+              if (cancelled || shapesEqual(latest, startShape)) {
+                options.onShapePreview?.(key, startShape);
+              } else {
+                options.onShapeCommit?.(key, latest, startShape);
+              }
+            });
+          },
+        });
+      },
+      { signal },
+    );
+
     pin.addEventListener(
       'keydown',
       (event) => {
         // The key that saved the comment is still down when the focus arrives here.
         if (event.key === 'Enter' && event.repeat) event.preventDefault();
+        if (
+          event.key === 'ArrowUp' ||
+          event.key === 'ArrowDown' ||
+          event.key === 'ArrowLeft' ||
+          event.key === 'ArrowRight'
+        ) {
+          if (!latestSelectable || !options.onNudge) return;
+          event.preventDefault();
+          event.stopPropagation();
+          const step = event.shiftKey ? 5 : 0.5;
+          const dx = event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0;
+          const dy = event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0;
+          withKey((key) => options.onNudge?.(key, dx, dy));
+          return;
+        }
         if (event.key !== 'Delete' && event.key !== 'Backspace') return;
         event.preventDefault();
         withKey(options.onRemove);
       },
       { signal },
     );
+
+    if (box) {
+      box.addEventListener(
+        'pointerdown',
+        (event) => {
+          if (
+            event.target !== box ||
+            event.button !== 0 ||
+            !event.isPrimary ||
+            !latestSelectable ||
+            !latestDraggableBoxes ||
+            !latestLayout ||
+            node.shape.kind !== 'box' ||
+            !options.onShapeCommit
+          ) {
+            return;
+          }
+          event.stopPropagation();
+          event.preventDefault();
+          const startClient = { x: event.clientX, y: event.clientY };
+          const startPct = clientToClampedPct(startClient, latestLayout);
+          if (!startPct) return;
+          const startShape = node.shape;
+          let moved = false;
+          let latest: MarkShape = startShape;
+          startPointerDrag(box, event, {
+            onMove(pe) {
+              if (
+                !moved &&
+                Math.hypot(pe.clientX - startClient.x, pe.clientY - startClient.y) <
+                  DRAG_THRESHOLD_PX
+              ) {
+                return;
+              }
+              moved = true;
+              setAttr(box, 'data-dragging', true);
+              const curPct = latestLayout && clientToClampedPct({ x: pe.clientX, y: pe.clientY }, latestLayout);
+              if (!curPct) return;
+              latest = nudgeShape(startShape, curPct.x - startPct.x, curPct.y - startPct.y);
+              withKey((key) => options.onShapePreview?.(key, latest));
+            },
+            onEnd(_pe, cancelled) {
+              setAttr(box, 'data-dragging', false);
+              if (!moved) {
+                if (!cancelled) withKey((key) => options.onSelect(key, false));
+                return;
+              }
+              withKey((key) => {
+                if (cancelled || shapesEqual(latest, startShape)) {
+                  options.onShapePreview?.(key, startShape);
+                } else {
+                  options.onShapeCommit?.(key, latest, startShape);
+                }
+              });
+            },
+          });
+        },
+        { signal },
+      );
+
+      resizeHandles.forEach((handle, idx) => {
+        const corner = CORNERS[idx]!;
+        handle.addEventListener(
+          'pointerdown',
+          (event) => {
+            if (
+              event.button !== 0 ||
+              !event.isPrimary ||
+              !latestSelectable ||
+              !latestLayout ||
+              node.shape.kind !== 'box' ||
+              !options.onShapeCommit
+            ) {
+              return;
+            }
+            event.stopPropagation();
+            event.preventDefault();
+            const startShape = node.shape;
+            let moved = false;
+            let latest: MarkShape = startShape;
+            startPointerDrag(handle, event, {
+              onMove(pe) {
+                const pct =
+                  latestLayout && clientToClampedPct({ x: pe.clientX, y: pe.clientY }, latestLayout);
+                if (!pct) return;
+                moved = true;
+                latest = {
+                  kind: 'box',
+                  bboxPct: resizeBox(startShape.bboxPct, corner, pct, MIN_BOX_PCT),
+                };
+                withKey((key) => options.onShapePreview?.(key, latest));
+              },
+              onEnd(_pe, cancelled) {
+                if (!moved) return;
+                withKey((key) => {
+                  if (cancelled || shapesEqual(latest, startShape)) {
+                    options.onShapePreview?.(key, startShape);
+                  } else {
+                    options.onShapeCommit?.(key, latest, startShape);
+                  }
+                });
+              },
+            });
+          },
+          { signal },
+        );
+      });
+    }
+
+    if (arrow) {
+      arrow.hit.addEventListener(
+        'pointerdown',
+        (event) => {
+          if (
+            event.button !== 0 ||
+            !event.isPrimary ||
+            !latestSelectable ||
+            !latestLayout ||
+            node.shape.kind !== 'arrow' ||
+            !options.onShapeCommit
+          ) {
+            return;
+          }
+          event.stopPropagation();
+          event.preventDefault();
+          const startClient = { x: event.clientX, y: event.clientY };
+          const startPct = clientToClampedPct(startClient, latestLayout);
+          if (!startPct) return;
+          const startShape = node.shape;
+          let moved = false;
+          let latest: MarkShape = startShape;
+          startPointerDrag(arrow.hit, event, {
+            onMove(pe) {
+              if (
+                !moved &&
+                Math.hypot(pe.clientX - startClient.x, pe.clientY - startClient.y) <
+                  DRAG_THRESHOLD_PX
+              ) {
+                return;
+              }
+              moved = true;
+              const curPct =
+                latestLayout && clientToClampedPct({ x: pe.clientX, y: pe.clientY }, latestLayout);
+              if (!curPct) return;
+              latest = nudgeShape(startShape, curPct.x - startPct.x, curPct.y - startPct.y);
+              withKey((key) => options.onShapePreview?.(key, latest));
+            },
+            onEnd(_pe, cancelled) {
+              if (!moved) {
+                if (!cancelled) withKey((key) => options.onSelect(key, false));
+                return;
+              }
+              withKey((key) => {
+                if (cancelled || shapesEqual(latest, startShape)) {
+                  options.onShapePreview?.(key, startShape);
+                } else {
+                  options.onShapeCommit?.(key, latest, startShape);
+                }
+              });
+            },
+          });
+        },
+        { signal },
+      );
+
+      for (const endKey of ['from', 'to'] as const) {
+        const handle = endKey === 'from' ? arrow.fromHandle : arrow.toHandle;
+        handle.addEventListener(
+          'pointerdown',
+          (event) => {
+            if (
+              event.button !== 0 ||
+              !event.isPrimary ||
+              !latestSelectable ||
+              !latestLayout ||
+              node.shape.kind !== 'arrow' ||
+              !options.onShapeCommit
+            ) {
+              return;
+            }
+            event.stopPropagation();
+            event.preventDefault();
+            const startShape = node.shape;
+            let moved = false;
+            let latest: MarkShape = startShape;
+            startPointerDrag(handle, event, {
+              onMove(pe) {
+                const raw = { x: pe.clientX, y: pe.clientY };
+                const snapped = options.resolveSnapPoint?.(raw, pe.altKey, 'edge') ?? raw;
+                const pct = latestLayout && clientToClampedPct(snapped, latestLayout);
+                if (!pct) return;
+                moved = true;
+                latest =
+                  endKey === 'from'
+                    ? { ...startShape, fromPct: pct }
+                    : { ...startShape, toPct: pct };
+                withKey((key) => options.onShapePreview?.(key, latest));
+              },
+              onEnd(_pe, cancelled) {
+                if (!moved) return;
+                withKey((key) => {
+                  if (cancelled || shapesEqual(latest, startShape)) {
+                    options.onShapePreview?.(key, startShape);
+                  } else {
+                    options.onShapeCommit?.(key, latest, startShape);
+                  }
+                });
+              },
+            });
+          },
+          { signal },
+        );
+      }
+
+      arrow.bendHandle.addEventListener(
+        'pointerdown',
+        (event) => {
+          if (
+            event.button !== 0 ||
+            !event.isPrimary ||
+            !latestSelectable ||
+            !latestLayout ||
+            node.shape.kind !== 'arrow' ||
+            !options.onShapeCommit
+          ) {
+            return;
+          }
+          event.stopPropagation();
+          event.preventDefault();
+          const startShape = node.shape;
+          const startPx = pctToClientPoint(startShape.fromPct, latestLayout);
+          const endPx = pctToClientPoint(startShape.toPct, latestLayout);
+          const dx = endPx.x - startPx.x;
+          const dy = endPx.y - startPx.y;
+          const chord = Math.hypot(dx, dy);
+          if (chord <= 1e-6) return;
+          const mx = (startPx.x + endPx.x) / 2;
+          const my = (startPx.y + endPx.y) / 2;
+          const nx = -dy / chord;
+          const ny = dx / chord;
+          let moved = false;
+          let latest: MarkShape = startShape;
+          startPointerDrag(arrow.bendHandle, event, {
+            onMove(pe) {
+              const sagitta = (pe.clientX - mx) * nx + (pe.clientY - my) * ny;
+              const rawBend = Math.max(
+                -MAX_ARROW_BEND,
+                Math.min(MAX_ARROW_BEND, (sagitta / chord) * 100),
+              );
+              const bend = Math.abs(rawBend) < 1.5 ? 0 : Math.round(rawBend * 10) / 10;
+              moved = true;
+              latest =
+                bend === 0
+                  ? {
+                      kind: 'arrow',
+                      fromPct: { ...startShape.fromPct },
+                      toPct: { ...startShape.toPct },
+                    }
+                  : {
+                      kind: 'arrow',
+                      fromPct: { ...startShape.fromPct },
+                      toPct: { ...startShape.toPct },
+                      bend,
+                    };
+              withKey((key) => options.onShapePreview?.(key, latest));
+            },
+            onEnd(_pe, cancelled) {
+              if (!moved) return;
+              withKey((key) => {
+                if (cancelled || shapesEqual(latest, startShape)) {
+                  options.onShapePreview?.(key, startShape);
+                } else {
+                  options.onShapeCommit?.(key, latest, startShape);
+                }
+              });
+            },
+          });
+        },
+        { signal },
+      );
+
+      arrow.bendHandle.addEventListener(
+        'dblclick',
+        (event) => {
+          event.stopPropagation();
+          if (
+            !latestSelectable ||
+            node.shape.kind !== 'arrow' ||
+            !node.shape.bend ||
+            !options.onShapeCommit
+          ) {
+            return;
+          }
+          const startShape = node.shape;
+          const straight: MarkShape = {
+            kind: 'arrow',
+            fromPct: { ...startShape.fromPct },
+            toPct: { ...startShape.toPct },
+          };
+          withKey((key) => options.onShapeCommit?.(key, straight, startShape));
+        },
+        { signal },
+      );
+
+      arrow.flipBtn.addEventListener(
+        'click',
+        (event) => {
+          event.stopPropagation();
+          if (!latestSelectable || node.shape.kind !== 'arrow' || !options.onShapeCommit) return;
+          const startShape = node.shape;
+          withKey((key) => options.onShapeCommit?.(key, flipArrow(startShape), startShape));
+        },
+        { signal },
+      );
+
+      arrowSvg.insertBefore(arrow.group, previewGroup);
+      markLayer.append(arrow.fromHandle, arrow.toHandle, arrow.bendHandle, arrow.flipBtn);
+    }
+
     if (box) markLayer.append(box);
     markLayer.append(pin);
     nodes.set(mark.key, node);
@@ -153,8 +895,17 @@ export function createMarksLayer(options: {
 
   function drop(key: string): void {
     const node = nodes.get(key);
-    node?.pin.remove();
-    node?.box?.remove();
+    if (!node) return;
+    node.pin.remove();
+    node.box?.remove();
+    if (node.arrow) {
+      node.arrow.group.remove();
+      node.arrow.fromHandle.remove();
+      node.arrow.toHandle.remove();
+      node.arrow.bendHandle.remove();
+      node.arrow.flipBtn.remove();
+    }
+    if (focusedKey === key) focusedKey = null;
     nodes.delete(key);
   }
 
@@ -165,6 +916,7 @@ export function createMarksLayer(options: {
       if (!node) return;
       nodes.delete(from);
       nodes.set(to, node);
+      if (focusedKey === from) focusedKey = to;
     },
     focus(key) {
       const pin = nodes.get(key)?.pin;
@@ -179,19 +931,64 @@ export function createMarksLayer(options: {
         easing: 'cubic-bezier(0.23, 1, 0.32, 1)',
       });
     },
-    update({ marks, masks, masksEditable, selectable, selected, crop, layout, viewport, origin }) {
+    update({
+      marks,
+      masks,
+      masksEditable,
+      selectable,
+      draggableBoxes = selectable,
+      selected,
+      crop,
+      previewArrow = null,
+      layout,
+      viewport,
+      origin,
+    }) {
+      latestLayout = layout;
+      latestSelectable = selectable;
+      latestDraggableBoxes = draggableBoxes;
+      latestSelected = selected;
       for (const key of [...nodes.keys()]) if (!marks.some((mark) => mark.key === key)) drop(key);
       el.hidden = layout === null;
       setAttr(el, 'data-passive', !selectable);
       if (!layout) return;
       const local = (rect: Rect): Rect => ({ ...rect, x: rect.x - origin.x, y: rect.y - origin.y });
 
+      if (previewArrow) {
+        const fromPt = pctToClientPoint(previewArrow.fromPct, layout);
+        const toPt = pctToClientPoint(previewArrow.toPct, layout);
+        const curve = arrowQuadraticPoints(
+          { x: fromPt.x - origin.x, y: fromPt.y - origin.y },
+          { x: toPt.x - origin.x, y: toPt.y - origin.y },
+          previewArrow.bend ?? 0,
+          { headLength: ARROW_HEAD_LENGTH_PX },
+        );
+        const d = arrowPathD(curve);
+        previewHalo.setAttribute('d', d);
+        previewStroke.setAttribute('d', d);
+        previewGroup.style.display = '';
+      } else {
+        previewGroup.style.display = 'none';
+      }
+
       for (const mark of marks) {
         const node = nodeFor(mark);
-        const { pin, bubble, note, box } = node;
+        node.shape = mark.shape;
+        const { pin, bubble, note, box, arrow } = node;
         const isBox = mark.shape.kind === 'box';
-        const rect = anchorRect(mark.shape, layout);
-        const tip = { x: rect.x, y: isBox ? rect.y : rect.y + PIN };
+        const isArrow = mark.shape.kind === 'arrow';
+        const isSelected = mark.key === selected;
+        const showHandles = selectable && (isSelected || mark.key === focusedKey);
+
+        let tip: Point;
+        if (mark.shape.kind === 'arrow') {
+          const fromPt = pctToClientPoint(mark.shape.fromPct, layout);
+          tip = { x: fromPt.x, y: fromPt.y };
+        } else {
+          const rect = anchorRect(mark.shape, layout);
+          tip = { x: rect.x, y: isBox ? rect.y : rect.y + PIN };
+        }
+
         const badge = badgeAt(tip, viewport);
         moveTo(pin, badge.x - origin.x, badge.y - origin.y);
         setAttr(pin, 'data-flip-x', badge.x < tip.x);
@@ -201,7 +998,12 @@ export function createMarksLayer(options: {
         // Whatever is left beside it in a narrow window.
         const hintRoom = (isLeft ? badge.x : viewport.w - badge.x - PIN) - 16;
         note.style.maxWidth = `${Math.min(HINT_WIDTH, hintRoom)}px`;
-        setAttr(pin, 'data-selected', mark.key === selected);
+        setAttr(pin, 'data-selected', isSelected);
+        setAttr(
+          pin,
+          'data-draggable',
+          selectable && mark.shape.kind === 'pin' && options.onShapeCommit !== undefined,
+        );
         pin.hidden =
           mark.shape.kind === 'pin' && !pctToClientPoint(mark.shape.pointPct, layout).visible;
         bubble.textContent = mark.seq === null ? '' : String(mark.seq);
@@ -225,9 +1027,51 @@ export function createMarksLayer(options: {
           'aria-label',
           mark.seq === null ? words.draft : words.name(mark.seq, node.name),
         );
-        if (box) {
-          fitTo(box, local(rect));
-          setAttr(box, 'data-selected', mark.key === selected);
+
+        if (box && mark.shape.kind === 'box') {
+          fitTo(box, local(anchorRect(mark.shape, layout)));
+          setAttr(box, 'data-selected', isSelected);
+          setAttr(box, 'data-draggable', selectable && draggableBoxes && options.onShapeCommit !== undefined);
+          for (const handle of node.resizeHandles) handle.hidden = !showHandles;
+        }
+
+        if (arrow && isArrow && mark.shape.kind === 'arrow') {
+          const fromPt = pctToClientPoint(mark.shape.fromPct, layout);
+          const toPt = pctToClientPoint(mark.shape.toPct, layout);
+          const start = { x: fromPt.x - origin.x, y: fromPt.y - origin.y };
+          const end = { x: toPt.x - origin.x, y: toPt.y - origin.y };
+          const curve = arrowQuadraticPoints(start, end, mark.shape.bend ?? 0, {
+            headLength: ARROW_HEAD_LENGTH_PX,
+          });
+          const d = arrowPathD(curve);
+          arrow.halo.setAttribute('d', d);
+          arrow.stroke.setAttribute('d', d);
+          arrow.hit.setAttribute('d', d);
+          setAttr(arrow.group, 'data-selected', isSelected);
+
+          moveTo(arrow.fromHandle, curve.start.x, curve.start.y);
+          moveTo(arrow.toHandle, curve.end.x, curve.end.y);
+          moveTo(arrow.bendHandle, curve.midpoint.x, curve.midpoint.y);
+
+          const dx = curve.end.x - curve.start.x;
+          const dy = curve.end.y - curve.start.y;
+          const len = Math.hypot(dx, dy);
+          const nx = len > 0 ? -dy / len : 0;
+          const ny = len > 0 ? dx / len : -1;
+          let flipX = curve.midpoint.x + nx * FLIP_OFFSET_PX;
+          let flipY = curve.midpoint.y + ny * FLIP_OFFSET_PX;
+          if (flipY < 16 || flipY > viewport.h - 16) {
+            flipX = curve.midpoint.x - nx * FLIP_OFFSET_PX;
+            flipY = curve.midpoint.y - ny * FLIP_OFFSET_PX;
+          }
+          flipX = Math.max(16, Math.min(viewport.w - 16, flipX));
+          flipY = Math.max(16, Math.min(viewport.h - 16, flipY));
+          moveTo(arrow.flipBtn, flipX, flipY);
+
+          arrow.fromHandle.hidden = !showHandles;
+          arrow.toHandle.hidden = !showHandles;
+          arrow.bendHandle.hidden = !showHandles;
+          arrow.flipBtn.hidden = !showHandles;
         }
       }
 
@@ -236,7 +1080,7 @@ export function createMarksLayer(options: {
           const node = h('div', { class: 'mask' });
           fitTo(node, local(bboxPctToClientRect(mask, layout)));
           if (masksEditable) {
-            const remove = iconButton('trash', options.strings.tools.removeArea(index + 1));
+            const remove = iconButton('trash', toolWords.removeArea(index + 1));
             remove.addEventListener('click', () => options.onRemoveMask(index), { once: true });
             node.append(remove);
           }

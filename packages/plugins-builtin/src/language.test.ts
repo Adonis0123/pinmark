@@ -15,7 +15,7 @@ afterEach(() => vi.unstubAllGlobals());
 describe('words for the person', () => {
   it('name every output in both languages', () => {
     const outputs = PLUGIN_CATALOG.filter(({ kind }) => kind === 'output');
-    expect(outputs).toHaveLength(4);
+    expect(outputs).toHaveLength(5);
     for (const { labels, descriptions, label, description } of outputs) {
       expectBoth(labels);
       expectBoth(descriptions);
@@ -25,7 +25,7 @@ describe('words for the person', () => {
       'webhook-multipart': { enabled: true, config: { url: 'https://hooks.example/x' } },
     });
     const made = plugins.filter((plugin) => plugin.kind === 'output');
-    expect(made).toHaveLength(4);
+    expect(made).toHaveLength(5);
     for (const { labels } of made) expectBoth(labels);
   });
 

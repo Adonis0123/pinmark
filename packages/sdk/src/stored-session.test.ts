@@ -45,4 +45,48 @@ describe('rebase', () => {
     expect(next.items.map((item) => item.enrichment)).toEqual([expected]);
     expect(next.items[0]).toMatchObject({ comment: 'hi', frameId: 'new' });
   });
+
+  it('preserves and source-filters arrow toDom alongside dom', () => {
+    const arrowSession = addItem(createSession({ scopeKey: 'k', frame: frame('old') }), {
+      shape: { kind: 'arrow', fromPct: { x: 10, y: 20 }, toPct: { x: 60, y: 70 }, bend: 12 },
+      comment: 'move here',
+    });
+    const toMatch = { tagName: 'button', cssSelector: '#target', confidence: 'high' as const };
+    const arrowDraft = {
+      ...arrowSession,
+      items: arrowSession.items.map((item) => ({
+        ...item,
+        enrichment: {
+          dom: { status: 'matched' as const, capturedAt: 1, matches: [{ ...match, source }] },
+          toDom: { status: 'matched' as const, capturedAt: 1, matches: [{ ...toMatch, source }] },
+        },
+      })),
+    };
+    const reader = [{ id: 'reader', capabilities: ['read:dom' as const] }];
+    const stripped = rebase(arrowDraft, frame('new'), {
+      picture,
+      enrichers: reader,
+      sourceLocation: false,
+    })!;
+    expect(stripped.items[0]!.enrichment).toEqual({
+      dom: { status: 'matched', capturedAt: 1, matches: [match] },
+      toDom: { status: 'matched', capturedAt: 1, matches: [toMatch] },
+    });
+    const kept = rebase(arrowDraft, frame('new'), {
+      picture,
+      enrichers: reader,
+      sourceLocation: true,
+    })!;
+    expect(kept.items[0]!.enrichment.toDom).toEqual({
+      status: 'matched',
+      capturedAt: 1,
+      matches: [{ ...toMatch, source }],
+    });
+    const dropped = rebase(arrowDraft, frame('new'), {
+      picture,
+      enrichers: [],
+      sourceLocation: true,
+    })!;
+    expect(dropped.items[0]!.enrichment).toEqual({});
+  });
 });

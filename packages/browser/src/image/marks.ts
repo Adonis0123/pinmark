@@ -1,5 +1,5 @@
-import { assertShape, GeometryError } from '@ua/core';
-import type { AnnotationItem, Point, Rect } from '@ua/core';
+import { arrowQuadraticPoints, assertShape, GeometryError } from '@ua/core';
+import type { AnnotationItem, ArrowCurve, Point, Rect } from '@ua/core';
 import type { BitmapSize } from './pixels.js';
 
 export const MARK_COLOR = '#2563EB';
@@ -18,6 +18,8 @@ export type MarkLayout = {
   leader?: { from: Point; to: Point };
   /** Boxes only. Centre line of the stroke. */
   box?: Rect;
+  /** Arrows only. Quadratic Bézier curve and arrowhead geometry in bitmap pixels. */
+  arrow?: ArrowCurve;
 };
 
 type Metrics = { r: number; ring: number; outline: number; lineWidth: number; gap: number };
@@ -30,6 +32,8 @@ const CROSSES_LEADER_COST = 50;
 const RINGS = 8;
 /** Up-right first, matching the tail direction of the pin bubble in the UI. */
 const ANGLES = [-45, -135, 45, 135, -90, 0, 180, 90, -22.5, -67.5, -112.5, -157.5, 22.5, 67.5, 112.5, 157.5];
+/** Behind the arrow tail first, then laterally away from the shaft, along the shaft last. */
+const ARROW_REL_ANGLES = [180, -135, 135, -90, 90, -157.5, 157.5, -112.5, 112.5, -67.5, 67.5, -45, 45, -22.5, 22.5, 0];
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
@@ -155,33 +159,138 @@ function strokeRect(shape: { x: number; y: number; w: number; h: number }, size:
   return { x: x.from, y: y.from, w: x.length, h: y.length };
 }
 
+function arrowWings(arrow: ArrowCurve): [Point, Point] {
+  const leftAngle = arrow.endAngleRad + Math.PI - arrow.headSpreadRad;
+  const rightAngle = arrow.endAngleRad + Math.PI + arrow.headSpreadRad;
+  return [
+    {
+      x: arrow.end.x + Math.cos(leftAngle) * arrow.headLength,
+      y: arrow.end.y + Math.sin(leftAngle) * arrow.headLength,
+    },
+    {
+      x: arrow.end.x + Math.cos(rightAngle) * arrow.headLength,
+      y: arrow.end.y + Math.sin(rightAngle) * arrow.headLength,
+    },
+  ];
+}
+
+function quadPoint(arrow: ArrowCurve, t: number): Point {
+  const mt = 1 - t;
+  return {
+    x: mt * mt * arrow.start.x + 2 * mt * t * arrow.control.x + t * t * arrow.end.x,
+    y: mt * mt * arrow.start.y + 2 * mt * t * arrow.control.y + t * t * arrow.end.y,
+  };
+}
+
+function arrowCandidates(arrow: ArrowCurve, size: BitmapSize, m: Metrics): Candidate[] {
+  const tx = arrow.control.x - arrow.start.x;
+  const ty = arrow.control.y - arrow.start.y;
+  const startAngle =
+    Math.hypot(tx, ty) > 1e-6
+      ? Math.atan2(ty, tx)
+      : arrow.chordLength > 0
+        ? Math.atan2(arrow.end.y - arrow.start.y, arrow.end.x - arrow.start.x)
+        : -Math.PI / 4;
+
+  const candidates: Candidate[] = [];
+  for (let ring = 0; ring < RINGS; ring++) {
+    const d = m.ring + m.gap * 0.5 + ring * m.r * 1.2;
+    ARROW_REL_ANGLES.forEach((relDeg, order) => {
+      const rad = startAngle + (relDeg * Math.PI) / 180;
+      const ideal = { x: arrow.start.x + d * Math.cos(rad), y: arrow.start.y + d * Math.sin(rad) };
+      const p = clampInside(ideal, size, m);
+      if (distance(p, arrow.start) < m.ring + m.gap * 0.25) return;
+      const moved = distance(p, ideal) > 1e-9 ? 0.5 : 0;
+      candidates.push({ ...p, cost: ring + moved + order * 0.01 });
+    });
+  }
+  if (candidates.length === 0) {
+    const anchor = arrow.chordLength > 0 ? arrow.end : arrow.start;
+    const corner = {
+      x: anchor.x < size.width / 2 ? size.width : 0,
+      y: anchor.y < size.height / 2 ? size.height : 0,
+    };
+    candidates.push({ ...clampInside(corner, size, m), cost: 0 });
+  }
+  return candidates;
+}
+
 /** Places numbered labels beside their targets. The result keeps the order of `items`. */
 export function layoutMarks(items: readonly MarkItem[], size: BitmapSize): MarkLayout[] {
   if (!(size.width > 0 && size.height > 0)) throw new GeometryError('Bitmap size must be positive');
   const m = metricsFor(size);
-  const targets = items.map(({ shape }) => {
+  const targets: Array<Point | undefined> = [];
+  const arrows: Array<ArrowCurve | undefined> = [];
+  const obstacleTargets: Point[] = [];
+  const obstacleLeaders: Array<{ from: Point; to: Point }> = [];
+
+  for (const { shape } of items) {
     assertShape(shape);
-    if (shape.kind !== 'pin') return undefined;
-    return {
-      x: (shape.pointPct.x / 100) * size.width,
-      y: (shape.pointPct.y / 100) * size.height,
-    };
-  });
+    if (shape.kind === 'pin') {
+      const pt = {
+        x: (shape.pointPct.x / 100) * size.width,
+        y: (shape.pointPct.y / 100) * size.height,
+      };
+      targets.push(pt);
+      arrows.push(undefined);
+      obstacleTargets.push(pt);
+    } else if (shape.kind === 'arrow') {
+      const fromPx = {
+        x: (shape.fromPct.x / 100) * size.width,
+        y: (shape.fromPct.y / 100) * size.height,
+      };
+      const toPx = {
+        x: (shape.toPct.x / 100) * size.width,
+        y: (shape.toPct.y / 100) * size.height,
+      };
+      const curve = arrowQuadraticPoints(fromPx, toPx, shape.bend ?? 0, {
+        headLength: m.r * 1.15,
+      });
+      targets.push(undefined);
+      arrows.push(curve);
+      obstacleTargets.push(curve.start, curve.end);
+      if (curve.chordLength > 0) {
+        const q1 = quadPoint(curve, 0.25);
+        const q3 = quadPoint(curve, 0.75);
+        obstacleLeaders.push(
+          { from: curve.start, to: q1 },
+          { from: q1, to: curve.midpoint },
+          { from: curve.midpoint, to: q3 },
+          { from: q3, to: curve.end },
+        );
+        if (curve.headLength > 0) {
+          const [left, right] = arrowWings(curve);
+          obstacleLeaders.push({ from: left, to: curve.end }, { from: right, to: curve.end });
+        }
+      }
+    } else {
+      targets.push(undefined);
+      arrows.push(undefined);
+    }
+  }
+
   const obstacles: Obstacles = {
     labels: [],
-    targets: targets.filter((t) => t !== undefined),
-    leaders: [],
+    targets: obstacleTargets,
+    leaders: obstacleLeaders,
   };
   const common = { outline: m.outline, lineWidth: m.lineWidth };
   const layouts = new Map<number, MarkLayout>();
 
-  // Boxes first: their badge has few good positions, pins can go anywhere around the target.
+  // Boxes first (fixed corners), then arrows (near curve tail), then pins (most flexible).
   items.forEach(({ seq, shape }, i) => {
     if (shape.kind !== 'box') return;
     const box = strokeRect(shape.bboxPct, size, m);
     const at = pickBest(badgeCandidates(box, size, m), obstacles, m);
     obstacles.labels.push(at);
     layouts.set(i, { seq, label: { cx: at.x, cy: at.y, r: m.r }, ...common, box });
+  });
+  items.forEach(({ seq }, i) => {
+    const arrow = arrows[i];
+    if (!arrow) return;
+    const at = pickBest(arrowCandidates(arrow, size, m), obstacles, m);
+    obstacles.labels.push(at);
+    layouts.set(i, { seq, label: { cx: at.x, cy: at.y, r: m.r }, ...common, arrow });
   });
   items.forEach(({ seq }, i) => {
     const target = targets[i];

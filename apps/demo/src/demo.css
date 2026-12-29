@@ -81,6 +81,9 @@ main { display: grid; gap: 56px; padding-top: 36px; }
 .plain.primary:hover { background: #1d4ed8; }
 .plain.primary:active { background: #1e40af; }
 .row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+.status-note { margin-top: 10px; font-size: 14px; color: var(--muted); }
+.status-note[data-tone="error"] { color: #b42318; }
+.status-note[data-tone="ok"] { color: #175cd3; }
 
 .bench { margin-top: 16px; display: grid; gap: 12px; }
 /* Room for the drop zone and its button, which a script fills in. */

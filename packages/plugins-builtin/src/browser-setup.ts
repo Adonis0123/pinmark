@@ -1,4 +1,11 @@
-import type { AnnotatorPlugin, EnvContext, ImageCompositor, MediaLayout, Rect } from '@ua/core';
+import type {
+  AnnotatorPlugin,
+  DomEnrichment,
+  EnvContext,
+  ImageCompositor,
+  MediaLayout,
+  Rect,
+} from '@ua/core';
 import { computeRenderedMediaRect, ENV_CONTEXT_PLUGIN_ID, OBJECT_FITS } from '@ua/core';
 import type { DomSnapshot } from '@ua/browser';
 import {
@@ -6,6 +13,7 @@ import {
   createIndexedDbStore,
   prepareDomSnapshot,
   readElementSource,
+  resolveArrowEnds,
   resolveDomAt,
 } from '@ua/browser';
 import { fetchImageWithCors } from './browser-io.js';
@@ -99,16 +107,41 @@ export function createDomHitPort(): DomHitPort {
         surfaceRect: measureSurfaceRect(element),
       };
     },
-    async resolveAt(shape, { snapshot: prepared, includeSource, signal }) {
+    async resolveAt(shape, { snapshot: prepared, includeSource, allowProdReact, signal }) {
       const { snapshot, element, surfaceRect } = (prepared ?? {}) as Partial<Prepared>;
       if (!snapshot || !element || !surfaceRect) {
         return { status: 'unavailable', reason: 'The picture had no visible position' };
       }
+      const locateSource = includeSource
+        ? (el: Element) =>
+            readElementSource(el, allowProdReact === true ? { allowProdReact: true } : undefined)
+        : undefined;
       return resolveDomAt(shape, snapshot, {
         surfaceRect,
         document: element.ownerDocument,
         withOverlayHidden: (run) => withOverlaysClipped(element, run),
-        ...(includeSource && { locateSource: readElementSource }),
+        ...(locateSource && { locateSource }),
+        signal,
+      });
+    },
+    async resolveArrowEnds(shape, { snapshot: prepared, includeSource, allowProdReact, signal }) {
+      const { snapshot, element, surfaceRect } = (prepared ?? {}) as Partial<Prepared>;
+      if (!snapshot || !element || !surfaceRect) {
+        const unavailable: DomEnrichment = {
+          status: 'unavailable',
+          reason: 'The picture had no visible position',
+        };
+        return { dom: unavailable, toDom: unavailable };
+      }
+      const locateSource = includeSource
+        ? (el: Element) =>
+            readElementSource(el, allowProdReact === true ? { allowProdReact: true } : undefined)
+        : undefined;
+      return resolveArrowEnds(shape, snapshot, {
+        surfaceRect,
+        document: element.ownerDocument,
+        withOverlayHidden: (run) => withOverlaysClipped(element, run),
+        ...(locateSource && { locateSource }),
         signal,
       });
     },

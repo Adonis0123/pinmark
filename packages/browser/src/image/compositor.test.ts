@@ -147,4 +147,103 @@ describe('createImageCompositor', () => {
     const pending = createImageCompositor().redact({ asset, masks, signal });
     await expect(pending).rejects.toMatchObject({ code: 'VALIDATION' });
   });
+
+  it('draws curved and straight arrows via Path2D with double stroke (halo + accent)', async () => {
+    const pathOps: string[] = [];
+    class FakePath2D {
+      readonly ops: string[] = [];
+      moveTo(x: number, y: number) {
+        this.ops.push(`M ${x.toFixed(2)},${y.toFixed(2)}`);
+        pathOps.push(`M ${x.toFixed(2)},${y.toFixed(2)}`);
+      }
+      lineTo(x: number, y: number) {
+        this.ops.push(`L ${x.toFixed(2)},${y.toFixed(2)}`);
+        pathOps.push(`L ${x.toFixed(2)},${y.toFixed(2)}`);
+      }
+      quadraticCurveTo(cx: number, cy: number, x: number, y: number) {
+        this.ops.push(`Q ${cx.toFixed(2)},${cy.toFixed(2)} ${x.toFixed(2)},${y.toFixed(2)}`);
+        pathOps.push(`Q ${cx.toFixed(2)},${cy.toFixed(2)} ${x.toFixed(2)},${y.toFixed(2)}`);
+      }
+    }
+    const strokes: Array<{ color: string; width: number; hasPath: boolean }> = [];
+    class RecordingCanvas extends FakeCanvas {
+      override getContext() {
+        const base = super.getContext();
+        let strokeStyle = '';
+        let lineWidth = 0;
+        return new Proxy(base, {
+          get: (target, key) => {
+            if (key === 'stroke') {
+              return (path?: unknown) => {
+                strokes.push({
+                  color: strokeStyle,
+                  width: lineWidth,
+                  hasPath: path instanceof FakePath2D,
+                });
+                this.calls.push(path instanceof FakePath2D ? 'stroke(Path2D)' : 'stroke');
+              };
+            }
+            return Reflect.get(target, key);
+          },
+          set: (target, key, value) => {
+            if (key === 'strokeStyle') strokeStyle = String(value);
+            if (key === 'lineWidth') lineWidth = Number(value);
+            return Reflect.set(target, key, value);
+          },
+        });
+      }
+    }
+
+    vi.stubGlobal('Path2D', FakePath2D);
+    vi.stubGlobal('OffscreenCanvas', RecordingCanvas);
+    const large = { width: 200, height: 100, pixels: new Uint8ClampedArray(200 * 100 * 4).fill(255), close };
+    vi.stubGlobal('createImageBitmap', vi.fn(async () => large));
+
+    await createImageCompositor().annotate({
+      asset,
+      masks: [],
+      items: [
+        {
+          seq: 1,
+          shape: { kind: 'arrow', fromPct: { x: 10, y: 50 }, toPct: { x: 90, y: 50 }, bend: 20 },
+        },
+        {
+          seq: 2,
+          shape: { kind: 'arrow', fromPct: { x: 50, y: 50 }, toPct: { x: 50, y: 50 } },
+        },
+      ],
+      signal,
+    });
+
+    // Each arrow is stroked twice with Path2D: white halo wider than blue accent.
+    expect(strokes).toHaveLength(4);
+    expect(strokes.every((s) => s.hasPath)).toBe(true);
+    expect(strokes[0]!.color).toBe('#FFFFFF');
+    expect(strokes[1]!.color).toBe('#2563EB');
+    expect(strokes[0]!.width).toBeGreaterThan(strokes[1]!.width);
+    // Arrow 1 has curved control point (cy !== 50) plus two arrowhead wings (2 lineTo ops).
+    expect(pathOps.some((op) => op.startsWith('Q 100.00,114.00 180.00,50.00'))).toBe(true);
+    expect(pathOps.filter((op) => op.startsWith('L '))).toHaveLength(2);
+    // Numbered badges drawn for both arrows.
+    expect(canvases[0]!.calls.filter((c) => c.startsWith('fillText'))).toEqual([
+      'fillText 1',
+      'fillText 2',
+    ]);
+  });
+
+  it('falls back cleanly to ctx curve drawing when Path2D is unavailable', async () => {
+    vi.stubGlobal('Path2D', undefined);
+    await createImageCompositor().annotate({
+      asset,
+      masks: [],
+      items: [
+        { seq: 3, shape: { kind: 'arrow', fromPct: { x: 10, y: 10 }, toPct: { x: 90, y: 90 } } },
+      ],
+      signal,
+    });
+    const log = canvases[0]!.calls;
+    expect(log.filter((c) => c === 'quadraticCurveTo')).toHaveLength(2);
+    expect(log.filter((c) => c === 'stroke')).toHaveLength(2);
+    expect(log.filter((c) => c.startsWith('fillText'))).toEqual(['fillText 3']);
+  });
 });

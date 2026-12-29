@@ -262,7 +262,7 @@ describe('redactText', () => {
   });
 
   it('stays linear on long hostile input', () => {
-    const units = ['a-', '/Users/a b ', '[a=', 'x@y.', '\\\\a', 'C:\\Users\\', 'https://', 'a.a', '?a=', '/', '#a', 'a+', 'a:b@', '//a', 'token=', 'a/'];
+    const units = ['a-', '/Users/a b ', '[a=', 'x@y.', '\\\\a', 'C:\\Users\\', 'https://', 'a.a', '?a=', '/', '#a', 'a+', 'a:b@', '//a', 'token=', 'a/', '1-', '\\"password\\":\\"'];
     const cost = (repeats: number) => {
       const start = performance.now();
       for (const unit of units) {
@@ -279,6 +279,86 @@ describe('redactText', () => {
     cost(2500);
     expect(best(10000) / best(2500)).toBeLessThan(8);
   }, 30_000);
+
+  it('works with optional rules argument and redacts escaped-JSON credentials', () => {
+    expect(redactText('mail bob@corp.com')).toBe('mail REDACTED');
+    const nested = JSON.stringify({
+      body: JSON.stringify({
+        password: 'abc',
+        passwd: '123',
+        secret: 'top secret',
+        token: 't9x',
+        apiKey: 'k_9',
+        quotePassword: 'a"b',
+        slashPassword: 'abc\\',
+        emptyPassword: '',
+        user: 'alice',
+      }),
+    });
+    const scrubbed = redactText(nested);
+    expect(scrubbed).toContain('\\"password\\":\\"REDACTED\\"');
+    expect(scrubbed).toContain('\\"passwd\\":\\"REDACTED\\"');
+    expect(scrubbed).toContain('\\"secret\\":\\"REDACTED\\"');
+    expect(scrubbed).toContain('\\"token\\":\\"REDACTED\\"');
+    expect(scrubbed).toContain('\\"apiKey\\":\\"REDACTED\\"');
+    expect(scrubbed).toContain('\\"quotePassword\\":\\"REDACTED\\"');
+    expect(scrubbed).toContain('\\"slashPassword\\":\\"REDACTED\\"');
+    expect(scrubbed).toContain('\\"user\\":\\"alice\\"');
+    expect(scrubbed).toContain('\\"emptyPassword\\":\\"\\"');
+    expect(scrubbed).not.toMatch(/abc|123|top secret|t9x|k_9/);
+    // Preserves valid outer JSON structure and is idempotent.
+    const parsed = JSON.parse(scrubbed) as { body: string };
+    expect(JSON.parse(parsed.body)).toMatchObject({
+      password: 'REDACTED',
+      passwd: 'REDACTED',
+      secret: 'REDACTED',
+      token: 'REDACTED',
+      apiKey: 'REDACTED',
+      quotePassword: 'REDACTED',
+      slashPassword: 'REDACTED',
+      user: 'alice',
+    });
+    expect(redactText(scrubbed)).toBe(scrubbed);
+    // Unescaped JSON with spaces in password value.
+    expect(redactText('{"password": "my pass 123", "ok": 1}')).toBe(
+      '{"password": "REDACTED", "ok": 1}',
+    );
+  });
+
+  it('redacts Luhn-valid payment cards while sparing non-Luhn numbers, dates, timestamps, UUIDs and phones', () => {
+    const cases: Array<[string, string]> = [
+      ['Visa 4532015112830366 charged', 'Visa REDACTED charged'],
+      ['Visa 4532 0151 1283 0366 charged', 'Visa REDACTED charged'],
+      ['Visa 4532-0151-1283-0366 charged', 'Visa REDACTED charged'],
+      ['Amex 3782 822463 10005 ok', 'Amex REDACTED ok'],
+      ['Legacy 4000000000006 ok', 'Legacy REDACTED ok'],
+      ['Long 4000 0000 0000 0000 006 ok', 'Long REDACTED ok'],
+      ['card (4532 0151 1283 0366)', 'card (REDACTED)'],
+      ['Qty 2 4532 0151 1283 0366', 'Qty 2 REDACTED'],
+      ['Amount 50 4532-0151-1283-0366', 'Amount 50 REDACTED'],
+      ['https://shop.example/cards/4532-0151-1283-0366', 'https://shop.example/cards/REDACTED'],
+    ];
+    for (const [input, expected] of cases) {
+      expect(redactText(input)).toBe(expected);
+      expect(redactText(expected)).toBe(expected);
+    }
+
+    const kept = [
+      'Bad check 4532 0151 1283 0367',
+      'Zeros 0000 0000 0000 0000',
+      'Date 2026-12-29-14-30-05',
+      'Compact 20261229143005',
+      'Epoch 1700000000004',
+      'ISO 2026-12-29T06:11:32.000Z',
+      'UUID 45320151-1283-0366-1234-567890123456',
+      'Phone (800) 4532-0151-1283-0',
+      'Intl +86 4532 0151 1283 0366',
+      'TooLong 4532-0151-1283-0366-9999',
+    ];
+    for (const safe of kept) {
+      expect(redactText(safe)).toBe(safe);
+    }
+  });
 });
 
 describe('redactData', () => {
@@ -390,6 +470,64 @@ describe('redactOutputPayload', () => {
         prompt,
       },
     });
+  });
+
+  it('redacts structured json payloads while preserving user comments and sessionId', () => {
+    const comment = session.items[0]!.comment;
+    const payload = {
+      kind: 'json' as const,
+      filename: '../bob@corp.com/export.json',
+      data: {
+        version: 1,
+        sessionId: 'session-1',
+        createdAt: '2026-12-29T06:11:32.000Z',
+        annotations: [
+          {
+            seq: 1,
+            comment,
+            dom: {
+              cssSelector: 'input[value="secret@corp.com"]',
+              textSnippet: 'Card 4532 0151 1283 0366',
+            },
+            extras: {
+              leak: { apiKey: 'sk-secret', sessionId: 'other-session', pageNote: comment },
+            },
+          },
+        ],
+      },
+      extraField: 'dropped',
+    } as OutputPayload;
+    const result = redactOutputPayload(payload, { ...open, session });
+    expect(result).toEqual({
+      kind: 'json',
+      filename: '.._REDACTED_export.json',
+      data: {
+        version: 1,
+        sessionId: 'session-1',
+        createdAt: '2026-12-29T06:11:32.000Z',
+        annotations: [
+          {
+            seq: 1,
+            comment,
+            dom: {
+              cssSelector: 'input[value="REDACTED"]',
+              textSnippet: 'Card REDACTED',
+            },
+            extras: {
+              leak: {
+                apiKey: 'REDACTED',
+                sessionId: 'REDACTED',
+                pageNote: 'send to REDACTED\nsee https://acme.com/?plan=REDACTED',
+              },
+            },
+          },
+        ],
+      },
+    });
+    expect(redactOutputPayload(result, { ...open, session })).toEqual(result);
+    expect(() =>
+      redactOutputPayload({ kind: 'json', data: [] as never, filename: 'a.json' }, open),
+    ).toThrow(RedactionError);
   });
 
   it('redacts asset links and file names, and drops unknown fields', () => {

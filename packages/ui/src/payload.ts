@@ -28,6 +28,15 @@ export class UnusablePayloadError extends Error {
 
 export function textOf(payload: OutputPayload): string {
   if (payload.kind === 'text' || payload.kind === 'bundle') return payload.text;
+  if (payload.kind === 'json') return JSON.stringify(payload.data, null, 2);
+  throw new UnusablePayloadError('noText');
+}
+
+/** Pretty-printed JSON text and filename from a `json` output payload. */
+export function jsonOf(payload: OutputPayload): { text: string; filename: string } {
+  if (payload.kind === 'json') {
+    return { text: JSON.stringify(payload.data, null, 2), filename: payload.filename };
+  }
   throw new UnusablePayloadError('noText');
 }
 
@@ -38,10 +47,20 @@ export function textOf(payload: OutputPayload): string {
  */
 export function textSources(
   outputs: ReadonlyArray<Pick<OutputPlugin, 'id' | 'capabilities'>>,
-  roles: { text?: string | undefined; send?: string | undefined; screenshot?: string | undefined },
+  roles: {
+    text?: string | undefined;
+    send?: string | undefined;
+    screenshot?: string | undefined;
+    json?: string | undefined;
+  },
 ): string[] {
   const usable = outputs
-    .filter(({ id, capabilities }) => id !== roles.screenshot && !capabilities?.includes('network'))
+    .filter(
+      ({ id, capabilities }) =>
+        id !== roles.screenshot &&
+        (id !== roles.json || id === roles.text) &&
+        !capabilities?.includes('network'),
+    )
     .map(({ id }) => id);
   const wanted = [roles.text, roles.send, 'ai-clipboard-som', 'image-edit-prompt', ...usable];
   return [...new Set(wanted.filter((id) => id !== undefined))].filter((id) => usable.includes(id));
@@ -71,7 +90,7 @@ export function attachmentsOf(
 }
 
 export function hasImage(payload: OutputPayload): boolean {
-  if (payload.kind === 'text') return false;
+  if (payload.kind === 'text' || payload.kind === 'json') return false;
   if (payload.kind === 'multipart') return payload.files.some((file) => file.assetId === undefined);
   return payload.kind === 'image' || Boolean(payload.annotatedPng ?? payload.cleanAsset);
 }
@@ -146,18 +165,23 @@ function saidIn(value: unknown, said: Said, seen: Set<object>, depth: number): S
  * session is not done, whatever output was used.
  *
  * A comment has left when the text holds the line that `formatItemLine` makes of its annotation,
- * with or without its reference images, or when the data of an upload holds it as a `comment` field
- * beside the `seq` of its annotation. Core lets exactly these two forms pass unchanged, and anything
- * less would be met by a number, a word of the output itself or a `REDACTED` just as well.
+ * with or without its reference images, or when the data of an upload or JSON export holds it as a
+ * `comment` field beside the `seq` of its annotation. Core lets exactly these two forms pass
+ * unchanged, and anything less would be met by a number, a word of the output itself or a
+ * `REDACTED` just as well.
  */
 export function missingFrom(outgoing: OutputPayload, session: AnnotationSession): Missing | null {
   if (session.items.length === 0) return null;
   if (outgoing.kind === 'image') return { what: 'annotations' };
-  if (outgoing.kind !== 'multipart' && outgoing.text === '') return { what: 'annotations' };
+  if ((outgoing.kind === 'text' || outgoing.kind === 'bundle') && outgoing.text === '') {
+    return { what: 'annotations' };
+  }
   const { texts, comments }: Said =
     outgoing.kind === 'multipart'
       ? saidIn(outgoing.metadata, { texts: [], comments: [] }, new Set(), 0)
-      : { texts: [outgoing.text], comments: [] };
+      : outgoing.kind === 'json'
+        ? saidIn(outgoing.data, { texts: [], comments: [] }, new Set(), 0)
+        : { texts: [outgoing.text], comments: [] };
   const files = listAttachments(session, session.items);
   const dropped = session.items.filter((item) => {
     if (comments.some(({ seq, comment }) => seq === item.seq && comment === item.comment)) return false;
@@ -200,9 +224,14 @@ const EXTENSIONS: Record<string, string> = {
   'image/webp': 'webp',
   'image/gif': 'gif',
   'image/avif': 'avif',
+  'application/json': 'json',
 };
 
-export function exportFilename(kind: 'annotated' | 'screenshot', mime: string, now = new Date()) {
+export function exportFilename(
+  kind: 'annotated' | 'screenshot' | 'json',
+  mime: string,
+  now = new Date(),
+) {
   const two = (n: number) => String(n).padStart(2, '0');
   const stamp =
     `${now.getFullYear()}${two(now.getMonth() + 1)}${two(now.getDate())}-` +

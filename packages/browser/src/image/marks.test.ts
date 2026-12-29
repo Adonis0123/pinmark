@@ -11,6 +11,20 @@ const box = (seq: number, x: number, y: number, w: number, h: number): MarkItem 
   seq,
   shape: { kind: 'box', bboxPct: { x, y, w, h } },
 });
+const arrow = (
+  seq: number,
+  from: [number, number],
+  to: [number, number],
+  bend?: number,
+): MarkItem => ({
+  seq,
+  shape: {
+    kind: 'arrow',
+    fromPct: { x: from[0], y: from[1] },
+    toPct: { x: to[0], y: to[1] },
+    ...(bend !== undefined && { bend }),
+  },
+});
 const ring = (mark: MarkLayout) => mark.label.r + mark.outline;
 const gap = (a: MarkLayout, b: MarkLayout) =>
   Math.hypot(a.label.cx - b.label.cx, a.label.cy - b.label.cy) - ring(a) - ring(b);
@@ -134,5 +148,70 @@ describe('layoutMarks edge cases', () => {
   it('rejects an empty bitmap and invalid shapes', () => {
     expect(() => layoutMarks([], { width: 0, height: 10 })).toThrow(/positive/);
     expect(() => layoutMarks([pin(1, 120, 0)], { width: 10, height: 10 })).toThrow(/between/);
+    expect(() => layoutMarks([arrow(1, [10, 10], [50, 50], 80)], { width: 100, height: 100 })).toThrow();
+  });
+});
+
+describe('layoutMarks for arrows', () => {
+  const size = { width: 1000, height: 800 };
+
+  it('computes quadratic curve metrics in bitmap pixels and places badge near tail, clear of head', () => {
+    const [straight, bent] = layoutMarks(
+      [arrow(1, [20, 50], [60, 50]), arrow(2, [20, 20], [80, 20], 25)],
+      size,
+    );
+    expect(straight!.arrow).toBeDefined();
+    expect(straight!.leader).toBeUndefined();
+    expect(straight!.arrow!.start).toEqual({ x: 200, y: 400 });
+    expect(straight!.arrow!.end).toEqual({ x: 600, y: 400 });
+    expect(straight!.arrow!.control).toEqual({ x: 400, y: 400 });
+    expect(straight!.arrow!.headLength).toBeCloseTo(straight!.label.r * 1.15);
+    expectInside(straight!, size);
+    // Placed behind the tail (left of x=200) rather than over the shaft or arrowhead.
+    expect(straight!.label.cx).toBeLessThan(200);
+    expect(clearance(straight!, straight!.arrow!.end)).toBeGreaterThan(0);
+
+    expect(bent!.arrow!.control.y).not.toBe(160);
+    expect(bent!.arrow!.midpoint.y).not.toBe(160);
+    expectInside(bent!, size);
+    expect(clearance(bent!, bent!.arrow!.end)).toBeGreaterThan(0);
+    expect(gap(straight!, bent!)).toBeGreaterThan(0);
+  });
+
+  it('avoids overlapping arrowheads, other labels, and leaders in mixed layouts', () => {
+    const items = [
+      pin(1, 20, 50),
+      arrow(2, [20, 50], [35, 50]),
+      arrow(3, [20, 50], [20, 70], -20),
+      box(4, 15, 45, 25, 25),
+    ];
+    const marks = layoutMarks(items, size);
+    expect(marks.map((m) => m.seq)).toEqual([1, 2, 3, 4]);
+    marks.forEach((a, i) => {
+      expectInside(a, size);
+      for (const b of marks.slice(i + 1)) expect(gap(a, b)).toBeGreaterThan(0);
+      expect(clearance(a, { x: 350, y: 400 })).toBeGreaterThan(0);
+      expect(clearance(a, { x: 200, y: 560 })).toBeGreaterThan(0);
+    });
+  });
+
+  it.each([
+    { width: 1000, height: 800 },
+    { width: 40, height: 40 },
+    { width: 1, height: 1 },
+  ])('stays finite and inside for corner and zero-length arrows on %o', (s) => {
+    const marks = layoutMarks(
+      [
+        arrow(1, [0, 0], [50, 50]),
+        arrow(2, [100, 100], [50, 50], 30),
+        arrow(3, [50, 50], [50, 50]),
+      ],
+      s,
+    );
+    for (const mark of marks) {
+      expectInside(mark, s);
+      expect(mark.arrow).toBeDefined();
+      expect(JSON.stringify(mark)).not.toContain('null');
+    }
   });
 });

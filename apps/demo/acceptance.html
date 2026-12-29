@@ -20,6 +20,14 @@
             <option value="ai-clipboard-som">标号图和 Markdown</option>
             <option value="image-edit-prompt">修图 Prompt</option>
             <option value="screenshot-export">纯截图</option>
+            <option value="json-export">结构化 JSON</option>
+          </select>
+        </label>
+        <label>主题
+          <select name="theme">
+            <option value="light">浅色</option>
+            <option value="dark">深色</option>
+            <option value="auto">跟随系统</option>
           </select>
         </label>
         <label>存储
@@ -38,6 +46,7 @@
         </label>
         <label class="check"><input type="checkbox" name="slow" />模拟慢加载</label>
         <label class="check"><input type="checkbox" name="fail" />模拟发送失败</label>
+        <label class="check"><input type="checkbox" name="diagnostics" />采集控制台与请求报错</label>
       </form>
     </header>
 
@@ -50,11 +59,22 @@
 
       <section id="basic">
         <h2>同源图片</h2>
-        <p>全屏标注，图片类导出全部可用。</p>
+        <p>全屏标注，图片类导出全部可用。可测试箭头（弯曲/反转）、拖动/缩放/方向键微调、开发信息面板和 JSON 导出。</p>
         <figure class="shot">
           <img id="room" src="/images/room.png" width="1200" height="800" alt="客厅插画：沙发、落地灯和绿植" />
           <button type="button" class="edit" data-open="room">标注</button>
         </figure>
+      </section>
+
+      <section id="page-capture">
+        <h2>整页截屏与诊断</h2>
+        <p>使用零依赖的 <code>page-screenshot-display-media</code> 截取当前标签页，支持磁吸元素高亮、重新截屏条（空格或 5 秒延时）以及可选的控制台/请求报错采集。</p>
+        <div class="row">
+          <button type="button" class="plain primary" id="capture-page">截取当前页面</button>
+          <button type="button" class="plain" id="trigger-diagnostic">触发示例警告与 404</button>
+        </div>
+        <p id="page-status" class="status-note" role="status"></p>
+        <p id="diagnostic-status" class="status-note" role="status"></p>
       </section>
 
       <section id="no-cors">

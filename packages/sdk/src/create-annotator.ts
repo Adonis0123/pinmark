@@ -2,23 +2,36 @@ import type {
   AnnotationFrame,
   AnnotationSession,
   AnnotatorPlugin,
+  CaptureResult,
   EnvContext,
   PluginHostOptions,
   StoragePlugin,
 } from '@ua/core';
 import { createPluginHost, isBlob, isPinmarkError, PluginError } from '@ua/core';
-import type { AnnotatorHandle, AnnotatorStatusHandle, LanguageOption, OutputRoles } from '@ua/ui';
+import type { SnapdomFn } from '@ua/plugins-builtin';
+import type {
+  AnnotatorHandle,
+  AnnotatorStatusHandle,
+  HoverTarget,
+  LanguageOption,
+  MountAnnotatorOptions,
+  OutputRoles,
+  ResolvedTheme,
+  RetakeEngine,
+  ThemeOption,
+} from '@ua/ui';
 import {
   imageFromClipboardEvent,
   isEditable,
   mountAnnotator,
   mountAnnotatorStatus,
+  resolveTheme,
   stringsFor,
 } from '@ua/ui';
 import { blobTarget } from './blob-target.js';
 import { findContainer } from './container.js';
 import { createDraftOwner } from './draft-owner.js';
-import { elementOf } from './element-of.js';
+import { elementOf, isPageTargetLike, pageDocumentOf } from './element-of.js';
 import { ALREADY_OPEN, coverPage, isPageCovered } from './one-layer.js';
 import type { DraftScope } from './scope-key.js';
 import { draftScopeOf } from './scope-key.js';
@@ -55,6 +68,23 @@ export type CustomAnnotatorOptions = {
    */
   openOnPaste?: boolean;
   layout?: 'fullscreen' | 'inline';
+  /** Visual color theme (`'light' | 'dark' | 'auto'`). Default: `'light'`. */
+  theme?: ThemeOption;
+  /**
+   * Runtime-injected DOM snapshot function (e.g. from `@zumer/snapdom`) used by the built-in
+   * `page-screenshot-snapdom` capture plugin. Never bundled by Pinmark.
+   */
+  snapdom?: SnapdomFn;
+  /**
+   * Enables live-page magnetic hover highlight and edge-midpoint snapping.
+   * Default: `true` on viewport/page frames, `false` on media (`<img>`, `<canvas>`, `<video>`, `Blob`) frames.
+   */
+  magneticSnap?: boolean;
+  /**
+   * Custom magnetic target resolver for live-page snapping. The main entry wires this automatically
+   * to `findMagneticTarget` while ignoring `<pinmark-annotator>`.
+   */
+  resolveMagneticTarget?: MountAnnotatorOptions['resolveMagneticTarget'];
   /**
    * What the annotator speaks. Default: `auto`, which is Chinese in a Chinese browser and English
    * in any other. Decided each time the annotator opens.
@@ -107,10 +137,61 @@ export type Annotator<Target = unknown> = {
    */
   destroy(): Promise<void>;
   isActive(): boolean;
+  /** Switches the active color theme immediately (if open) and for future openings. */
+  setTheme(theme: ThemeOption): ResolvedTheme;
 };
 
 /** Captures faster than this show no progress view. */
 const STATUS_DELAY_MS = 150;
+
+const OVERLAY_SELECTOR = 'pinmark-annotator';
+
+const ENGINE_PLUGIN_IDS: Record<RetakeEngine, string> = {
+  'display-media': 'page-screenshot-display-media',
+  snapdom: 'page-screenshot-snapdom',
+};
+
+/**
+ * Hides annotator overlays visually without collapsing layout or moving focus, returning a
+ * restore callback that puts previous inline styles back.
+ */
+export function hideOverlays(
+  container?: HTMLElement | ShadowRoot,
+  doc: Document | undefined = typeof document !== 'undefined' ? document : undefined,
+): () => void {
+  const overlays = new Set<HTMLElement>();
+  if (doc) {
+    for (const el of doc.querySelectorAll<HTMLElement>(OVERLAY_SELECTOR)) overlays.add(el);
+  }
+  if (container) {
+    for (const el of container.querySelectorAll<HTMLElement>(OVERLAY_SELECTOR)) overlays.add(el);
+  }
+  const saved = [...overlays].map((el) => ({
+    el,
+    opacity: el.style.getPropertyValue('opacity'),
+    opacityPriority: el.style.getPropertyPriority('opacity'),
+    pointerEvents: el.style.getPropertyValue('pointer-events'),
+    pointerEventsPriority: el.style.getPropertyPriority('pointer-events'),
+  }));
+  for (const { el } of saved) {
+    el.style.setProperty('opacity', '0', 'important');
+    el.style.setProperty('pointer-events', 'none', 'important');
+  }
+  return () => {
+    for (const item of saved) {
+      if (item.opacity === '') item.el.style.removeProperty('opacity');
+      else item.el.style.setProperty('opacity', item.opacity, item.opacityPriority);
+      if (item.pointerEvents === '') item.el.style.removeProperty('pointer-events');
+      else {
+        item.el.style.setProperty(
+          'pointer-events',
+          item.pointerEvents,
+          item.pointerEventsPriority,
+        );
+      }
+    }
+  };
+}
 
 function expectedSize(el: Element): { w: number; h: number } {
   if (el instanceof HTMLImageElement) return { w: el.naturalWidth, h: el.naturalHeight };
@@ -122,8 +203,26 @@ function expectedSize(el: Element): { w: number; h: number } {
 function nameOf(target: unknown): string {
   const element = elementOf(target);
   if (element) return `<${element.localName}>`;
+  if (isPageTargetLike(target)) {
+    const engine = 'engine' in target ? target.engine : undefined;
+    return engine ? `page (${engine})` : 'page';
+  }
   return target === null ? 'null' : typeof target;
 }
+
+export type CaptureContext = {
+  container: HTMLElement | ShadowRoot;
+  document: Document | undefined;
+};
+
+export type InternalAnnotatorWiring = {
+  sourceLocation: boolean;
+  resolveMagneticTarget?: (
+    point: { x: number; y: number },
+    context: { container: HTMLElement | ShadowRoot; document: Document },
+  ) => HoverTarget | null;
+  onCaptureContext?: (context: CaptureContext | null) => void;
+};
 
 export function createAnnotator<Target = unknown>(
   options: CustomAnnotatorOptions,
@@ -134,9 +233,10 @@ export function createAnnotator<Target = unknown>(
 /** `sourceLocation`: whether the enricher for page elements is set to collect source files. */
 export function createAnnotatorWith<Target>(
   options: CustomAnnotatorOptions,
-  { sourceLocation }: { sourceLocation: boolean },
+  wiring: InternalAnnotatorWiring,
 ): Annotator<Target> {
   const { onWarning } = options;
+  const { sourceLocation } = wiring;
   /** By frame id, as a slow storage may still write the last picture when the next one opens. */
   const pictures = new Map<string, string>();
   const drafts = createDraftOwner();
@@ -159,9 +259,11 @@ export function createAnnotatorWith<Target>(
   });
   const setup = host.setup().then(({ failed }) => failed.forEach((error) => onWarning?.(error)));
 
+  let currentTheme: ThemeOption = options.theme ?? 'light';
   let active = false;
   let destroyed = false;
   let opening: AbortController | null = null;
+  let layerLife: AbortController | null = null;
   let status: AnnotatorStatusHandle | null = null;
   let mounted: AnnotatorHandle | null = null;
   let frameId: string | null = null;
@@ -186,6 +288,9 @@ export function createAnnotatorWith<Target>(
   function reset(): void {
     opening?.abort();
     opening = null;
+    layerLife?.abort();
+    layerLife = null;
+    wiring.onCaptureContext?.(null);
     status?.destroy();
     status = null;
     releaseFrame();
@@ -257,16 +362,40 @@ export function createAnnotatorWith<Target>(
     open(target).catch(report);
   }
 
+  function trackPendingFrame(
+    pending: CaptureResult['pendingFrame'],
+    lifeSignal: AbortSignal,
+  ): CaptureResult['pendingFrame'] {
+    if (!pending) return undefined;
+    // Prevent unhandled rejections if the layer closes before the background capture settles.
+    void pending.catch(() => undefined);
+    return pending.then((upgraded) => {
+      if (lifeSignal.aborted) {
+        if (upgraded.frame.id !== frameId) host.releaseFrame(upgraded.frame.id);
+        return upgraded;
+      }
+      frameId = upgraded.frame.id;
+      return upgraded;
+    });
+  }
+
   async function open(target: unknown): Promise<void> {
     if (destroyed) throw new Error('This annotator is destroyed');
     if (active) return;
     if (isPageCovered()) throw new Error(ALREADY_OPEN);
     const element = elementOf(target);
+    const isPage = isPageTargetLike(target);
+    const targetDoc =
+      pageDocumentOf(target) ??
+      element?.ownerDocument ??
+      (typeof document !== 'undefined' ? document : undefined);
     const container = options.container ?? findContainer(element);
     if (options.layout !== 'inline') uncover = coverPage(container);
     setActive(true);
     const run = new AbortController();
     opening = run;
+    layerLife = run;
+    wiring.onCaptureContext?.({ container, document: targetDoc });
     const { signal } = run;
     const { language, opening: words } = stringsFor(options.language);
     const cancel = () => {
@@ -277,6 +406,7 @@ export function createAnnotatorWith<Target>(
     const showStatus = () => {
       status ??= mountAnnotatorStatus(container, {
         language,
+        theme: currentTheme,
         ...(options.layout && { layout: options.layout }),
         ...(element && { mediaSize: expectedSize(element) }),
         onCancel: cancel,
@@ -296,14 +426,17 @@ export function createAnnotatorWith<Target>(
       await setup;
       purgeExpired();
       const subject = image?.target ?? target;
-      if (!host.list('capture').some((plugin) => plugin.canCapture(subject))) {
+      const matchedCapture = host.list('capture').find((plugin) => plugin.canCapture(subject));
+      if (!matchedCapture) {
         failure = words.unsupported;
         throw new PluginError(
           `No capture plugin accepts this target: ${nameOf(target)}. ` +
-            'The built-in one takes <img>, <canvas>, <video>, Blob and File',
+            'The built-in ones take <img>, <canvas>, <video>, Blob, File, Document and { kind: "page" }',
         );
       }
-      const { frame } = await host.capture(subject, { signal });
+      const captured = await host.capture(subject, { signal });
+      void captured.pendingFrame?.catch(() => undefined);
+      const { frame } = captured;
       // From here on the host keeps data for this frame, so leaving at any later point frees it.
       if (signal.aborted) return host.releaseFrame(frame.id);
       frameId = frame.id;
@@ -316,17 +449,94 @@ export function createAnnotatorWith<Target>(
       signal.throwIfAborted();
       const environment =
         typeof options.environment === 'function' ? options.environment() : options.environment;
+      const isViewportFrame = frame.surface.kind === 'viewport';
+      const magneticSnap = options.magneticSnap ?? isViewportFrame;
+      const resolveMagneticTarget: MountAnnotatorOptions['resolveMagneticTarget'] = !magneticSnap
+        ? undefined
+        : (options.resolveMagneticTarget ??
+          (wiring.resolveMagneticTarget && targetDoc
+            ? (point) => wiring.resolveMagneticTarget!(point, { container, document: targetDoc })
+            : undefined));
+
+      const readyCaptureIds = new Set(host.list('capture').map(({ id }) => id));
+      const retakeEngines: RetakeEngine[] = [];
+      if (isPage) {
+        if (readyCaptureIds.has(ENGINE_PLUGIN_IDS.snapdom)) retakeEngines.push('snapdom');
+        if (readyCaptureIds.has(ENGINE_PLUGIN_IDS['display-media'])) {
+          retakeEngines.push('display-media');
+        }
+      }
+      const targetEngine: RetakeEngine | undefined =
+        isPage && typeof target === 'object' && target !== null && 'engine' in target
+          ? target.engine
+          : undefined;
+      const activeRetakeEngine: RetakeEngine | undefined = !isPage
+        ? undefined
+        : (targetEngine ??
+          (matchedCapture.id === ENGINE_PLUGIN_IDS.snapdom
+            ? 'snapdom'
+            : matchedCapture.id === ENGINE_PLUGIN_IDS['display-media']
+              ? 'display-media'
+              : retakeEngines[0]));
+
+      const onRetake: MountAnnotatorOptions['onRetake'] = isPage
+        ? async (engine) => {
+            if (destroyed || run.signal.aborted) return null;
+            const nextEngine = engine ?? activeRetakeEngine;
+            const pluginId =
+              nextEngine !== undefined && readyCaptureIds.has(ENGINE_PLUGIN_IDS[nextEngine])
+                ? ENGINE_PLUGIN_IDS[nextEngine]
+                : undefined;
+            const isObjectPageTarget =
+              typeof target === 'object' && target !== null && 'kind' in target && target.kind === 'page';
+            const retakeTarget =
+              pluginId !== undefined || isObjectPageTarget
+                ? {
+                    ...(isObjectPageTarget ? target : { kind: 'page' as const }),
+                    ...(targetDoc && !isObjectPageTarget && { document: targetDoc }),
+                    live: false,
+                    ...(nextEngine !== undefined && { engine: nextEngine }),
+                  }
+                : target;
+            const restore = hideOverlays(container, targetDoc);
+            try {
+              const nextCaptured = await host.capture(retakeTarget, {
+                ...(pluginId !== undefined && { pluginId }),
+                signal: run.signal,
+              });
+              void nextCaptured.pendingFrame?.catch(() => undefined);
+              if (run.signal.aborted) {
+                host.releaseFrame(nextCaptured.frame.id);
+                return null;
+              }
+              frameId = nextCaptured.frame.id;
+              const nextPending = trackPendingFrame(nextCaptured.pendingFrame, run.signal);
+              return nextPending ? { ...nextCaptured, pendingFrame: nextPending } : nextCaptured;
+            } finally {
+              restore();
+            }
+          }
+        : undefined;
+
+      const pendingFrame = trackPendingFrame(captured.pendingFrame, run.signal);
       status?.destroy();
       status = null;
       const layer = mountAnnotator(container, {
         host: 'sdk',
         frame,
         pluginHost: host,
+        theme: currentTheme,
         language,
         scopeKey: scope.key,
         ...(options.layout === 'inline' && element && { layout: 'inline', target: element }),
         ...(draft && { initialSession: draft }),
         ...(environment && { environment }),
+        ...(pendingFrame && { pendingFrame }),
+        magneticSnap,
+        ...(resolveMagneticTarget && { resolveMagneticTarget }),
+        ...(onRetake && { onRetake }),
+        ...(retakeEngines.length > 0 && { retakeEngines }),
+        ...(activeRetakeEngine && { activeRetakeEngine }),
         outputs: outputRoles(),
         persist: isOwner,
         // Without an address of its own the picture has no earlier annotations to miss.
@@ -363,6 +573,12 @@ export function createAnnotatorWith<Target>(
     return closing;
   }
 
+  function setTheme(theme: ThemeOption): ResolvedTheme {
+    currentTheme = theme;
+    if (mounted) return mounted.setTheme(theme);
+    return resolveTheme(theme);
+  }
+
   async function end(): Promise<void> {
     destroyed = true;
     life.abort();
@@ -388,6 +604,7 @@ export function createAnnotatorWith<Target>(
     open,
     close,
     isActive: () => active,
+    setTheme,
     destroy: () => (ended ??= end()),
   };
 }

@@ -1,11 +1,11 @@
 import type { Annotator, AnnotatorTarget, CreateAnnotatorOptions } from './browser-annotator.js';
 import { createAnnotator, keepsHistory } from './browser-annotator.js';
 import type { CloseReason } from './create-annotator.js';
-import { elementOf } from './element-of.js';
+import { elementOf, pageDocumentOf } from './element-of.js';
 
 export type AnnotateOptions = Omit<CreateAnnotatorOptions, 'openOnPaste'>;
 
-/** By element, because every call may bring a new `{ element, blob }` around the same one. */
+/** By element or document, because every call may bring a new wrapper around the same target. */
 const running = new Map<unknown, Promise<CloseReason>>();
 
 /**
@@ -16,8 +16,8 @@ export function annotate(
   target: AnnotatorTarget,
   options: AnnotateOptions = {},
 ): Promise<CloseReason> {
-  // A double click on the button must not stack two layers on the same image.
-  const picture = elementOf(target) ?? target;
+  // A double click on the button must not stack two layers on the same image or page.
+  const picture = elementOf(target) ?? pageDocumentOf(target) ?? target;
   const current = running.get(picture);
   if (current) return current;
   let annotator: Annotator | undefined;

@@ -113,8 +113,11 @@ export async function delivering<T>(
 }
 
 /** Starts the download before returning. */
-export function saving(pluginId: string, save: () => void): Promise<void> {
-  const reason = { en: 'The image could not be saved', zh: '图片无法保存' };
+export function saving(
+  pluginId: string,
+  save: () => void,
+  reason: Wordings = { en: 'The image could not be saved', zh: '图片无法保存' },
+): Promise<void> {
   return delivering(pluginId, reason, (async () => save())());
 }
 
@@ -135,10 +138,19 @@ export const savingAttachments = (
 ): Promise<void> =>
   saving(pluginId, () => attachments.forEach(({ blob, filename }) => saveFile(blob, filename)));
 
-/** Local time, no page data: file names end up in shared folders and tickets. */
-export function pngFilename(at: number): string {
+function formatStamp(at: number, sep: string): string {
   const d = new Date(at);
   const two = (n: number) => String(n).padStart(2, '0');
   const date = `${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}`;
-  return `pinmark-${date}-${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}.png`;
+  return `${date}${sep}${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}`;
+}
+
+/** Local time, no page data: file names end up in shared folders and tickets. */
+export function pngFilename(at: number): string {
+  return `pinmark-${formatStamp(at, '-')}.png`;
+}
+
+/** Local time in compact ISO stamp (`YYYYMMDDTHHMMSS`), safe from digit-sequence redaction. */
+export function jsonFilename(at: number): string {
+  return `pinmark-annotations-${formatStamp(at, 'T')}.json`;
 }

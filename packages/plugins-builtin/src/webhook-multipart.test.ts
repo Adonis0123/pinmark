@@ -186,6 +186,28 @@ describe('webhook-multipart', () => {
   it('is not usable without an address', async () => {
     await expect(setup({ url: '' })).rejects.toMatchObject({ code: 'PLUGIN' });
   });
+
+  it('crops and serializes arrow annotations via arrowBoundsPct', async () => {
+    const compositor = fakeCompositor();
+    const { host, httpFetch } = await setup({ includeCleanImage: false }, undefined, compositor);
+    const session = addItem(mediaSession(), {
+      shape: { kind: 'arrow', fromPct: { x: 10, y: 50 }, toPct: { x: 60, y: 50 } },
+      comment: 'Slide right',
+    });
+    await host.runOutput(ID, session);
+    expect(compositor.crop).toHaveBeenCalledWith(
+      expect.objectContaining({ region: { x: 10, y: 48, w: 50, h: 4 } }),
+    );
+    const { files, metadata } = sent(httpFetch);
+    expect(files.map(([field]) => field)).toEqual(['annotated', 'crop-1']);
+    expect(metadata.annotations).toEqual([
+      expect.objectContaining({
+        seq: 1,
+        shape: { kind: 'arrow', fromPct: { x: 10, y: 50 }, toPct: { x: 60, y: 50 } },
+        comment: 'Slide right',
+      }),
+    ]);
+  });
 });
 
 describe('cropRegion', () => {
@@ -194,6 +216,22 @@ describe('cropRegion', () => {
     [{ kind: 'pin', pointPct: { x: 0, y: 100 } }, { x: 0, y: 76, w: 24, h: 24 }],
     [{ kind: 'box', bboxPct: { x: 10, y: 20, w: 30, h: 40 } }, { x: 10, y: 20, w: 30, h: 40 }],
     [{ kind: 'box', bboxPct: { x: 100, y: 50, w: 0, h: 0 } }, { x: 96, y: 48, w: 4, h: 4 }],
+    [
+      { kind: 'arrow', fromPct: { x: 10, y: 20 }, toPct: { x: 60, y: 50 } },
+      { x: 10, y: 20, w: 50, h: 30 },
+    ],
+    [
+      { kind: 'arrow', fromPct: { x: 10, y: 50 }, toPct: { x: 60, y: 50 } },
+      { x: 10, y: 48, w: 50, h: 4 },
+    ],
+    [
+      { kind: 'arrow', fromPct: { x: 20, y: 50 }, toPct: { x: 60, y: 50 }, bend: 25 },
+      { x: 20, y: 50, w: 40, h: 10 },
+    ],
+    [
+      { kind: 'arrow', fromPct: { x: 99, y: 99 }, toPct: { x: 100, y: 100 } },
+      { x: 96, y: 96, w: 4, h: 4 },
+    ],
   ] as const)('%j', (shape, region) => {
     expect(cropRegion(shape)).toEqual(region);
   });

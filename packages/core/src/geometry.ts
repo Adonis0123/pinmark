@@ -1,10 +1,35 @@
 import { GeometryError } from './errors.js';
 import { parseObjectPosition } from './object-position.js';
-import type { BBoxPct, CaptureGeometry, PointPct } from './types.js';
-import { assertBBoxPct, assertPointPct, PCT_EPSILON } from './validate.js';
+import type { AnnotationShape, ArrowShape, BBoxPct, CaptureGeometry, PointPct } from './types.js';
+import { assertBBoxPct, assertPointPct, assertShape, PCT_EPSILON } from './validate.js';
 
 export type Point = { x: number; y: number };
 export type Rect = { x: number; y: number; w: number; h: number };
+
+export const MAX_ARROW_BEND = 50;
+export const MIN_BOX_PCT = 0.5;
+
+export type CardinalDirection = 'N' | 'NE' | 'E' | 'SE' | 'S' | 'SW' | 'W' | 'NW' | 'none';
+
+export type ArrowDelta = {
+  dx: number;
+  dy: number;
+  distance: number;
+  direction: CardinalDirection;
+};
+
+export type ArrowCurve = {
+  start: Point;
+  control: Point;
+  end: Point;
+  midpoint: Point;
+  endAngleRad: number;
+  chordLength: number;
+  headLength: number;
+  headSpreadRad: number;
+};
+
+export type BoxCorner = 'nw' | 'ne' | 'sw' | 'se';
 
 export const OBJECT_FITS = ['fill', 'contain', 'cover', 'none', 'scale-down'] as const;
 export type ObjectFit = (typeof OBJECT_FITS)[number];
@@ -223,4 +248,204 @@ export function bboxPctToBitmapRect(
   const x = axis(bboxPct.x, bboxPct.w, bitmap.bitmapW);
   const y = axis(bboxPct.y, bboxPct.h, bitmap.bitmapH);
   return { x: x.from, y: y.from, w: x.size, h: y.size };
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+const DEFAULT_HEAD_LENGTH = 12;
+const DEFAULT_HEAD_SPREAD_RAD = Math.PI / 6;
+const COMPASS_DIRS: readonly CardinalDirection[] = ['E', 'SE', 'S', 'SW', 'W', 'NW', 'N', 'NE'];
+
+/**
+ * Shared quadratic Bézier arrow geometry so SVG UI and Canvas 2D compositor draw 1:1 identical
+ * curves and arrowheads in pct, CSS px, or bitmap px.
+ */
+export function arrowQuadraticPoints(
+  start: Point,
+  end: Point,
+  bend = 0,
+  options?: { headLength?: number; headSpreadRad?: number },
+): ArrowCurve {
+  requirePoint(start);
+  requirePoint(end);
+  requireFinite(bend, 'bend');
+  const requestedHead = options?.headLength ?? DEFAULT_HEAD_LENGTH;
+  requireFinite(requestedHead, 'headLength');
+  if (requestedHead < 0) {
+    throw new GeometryError(`headLength must be non-negative, got ${requestedHead}`);
+  }
+  const headSpreadRad = options?.headSpreadRad ?? DEFAULT_HEAD_SPREAD_RAD;
+  requireFinite(headSpreadRad, 'headSpreadRad');
+  if (headSpreadRad <= 0 || headSpreadRad >= Math.PI / 2) {
+    throw new GeometryError(`headSpreadRad must be in (0, PI/2), got ${headSpreadRad}`);
+  }
+
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  const chordLength = Math.hypot(dx, dy);
+  const midChordX = (start.x + end.x) / 2;
+  const midChordY = (start.y + end.y) / 2;
+  const clampedBend = clamp(bend, -MAX_ARROW_BEND, MAX_ARROW_BEND);
+  const nx = chordLength > 0 ? -dy / chordLength : 0;
+  const ny = chordLength > 0 ? dx / chordLength : 0;
+  const sagitta = (clampedBend / 100) * chordLength;
+
+  const midpoint: Point = { x: midChordX + nx * sagitta, y: midChordY + ny * sagitta };
+  // Placing the quadratic control at 2*sagitta from the chord midpoint makes B(0.5) === midpoint.
+  const control: Point = { x: midChordX + nx * 2 * sagitta, y: midChordY + ny * 2 * sagitta };
+  const endAngleRad =
+    chordLength === 0
+      ? 0
+      : clampedBend === 0
+        ? Math.atan2(dy, dx)
+        : Math.atan2(end.y - control.y, end.x - control.x);
+  const headLength = Math.min(requestedHead, chordLength * 0.45);
+
+  return {
+    start: { x: start.x, y: start.y },
+    control,
+    end: { x: end.x, y: end.y },
+    midpoint,
+    endAngleRad,
+    chordLength,
+    headLength,
+    headSpreadRad,
+  };
+}
+
+/** Signed offset and 8-way screen-coordinate compass direction (`-y` is `'N'`). */
+export function arrowDelta(shape: ArrowShape): ArrowDelta {
+  assertShape(shape);
+  const dx = shape.toPct.x - shape.fromPct.x;
+  const dy = shape.toPct.y - shape.fromPct.y;
+  const distance = Math.hypot(dx, dy);
+  if (distance <= PCT_EPSILON) return { dx, dy, distance, direction: 'none' };
+  const octant = ((Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) % 8) + 8) % 8;
+  return { dx, dy, distance, direction: COMPASS_DIRS[octant]! };
+}
+
+function quadExtrema1D(p0: number, p1: number, p2: number): [number, number] {
+  const values = [p0, p2, 0.25 * p0 + 0.5 * p1 + 0.25 * p2];
+  const denom = p0 - 2 * p1 + p2;
+  if (denom !== 0) {
+    const t = (p0 - p1) / denom;
+    if (t > 0 && t < 1) {
+      const mt = 1 - t;
+      values.push(mt * mt * p0 + 2 * mt * t * p1 + t * t * p2);
+    }
+  }
+  return [Math.min(...values), Math.max(...values)];
+}
+
+/** Tight clamped `[0..100]` bounding box covering `fromPct`, `toPct`, and the arrow curve. */
+export function arrowBoundsPct(shape: ArrowShape): BBoxPct {
+  assertShape(shape);
+  const { start, control, end } = arrowQuadraticPoints(shape.fromPct, shape.toPct, shape.bend ?? 0);
+  const [rawMinX, rawMaxX] = quadExtrema1D(start.x, control.x, end.x);
+  const [rawMinY, rawMaxY] = quadExtrema1D(start.y, control.y, end.y);
+  const x = clamp(rawMinX, 0, 100);
+  const y = clamp(rawMinY, 0, 100);
+  const maxX = clamp(rawMaxX, 0, 100);
+  const maxY = clamp(rawMaxY, 0, 100);
+  return { x, y, w: Math.max(0, maxX - x), h: Math.max(0, maxY - y) };
+}
+
+/** Swaps endpoints and negates `bend` so the visual curve stays in place while reversing direction. */
+export function flipArrow(shape: ArrowShape): ArrowShape {
+  assertShape(shape);
+  if (shape.bend === undefined) {
+    return { kind: 'arrow', fromPct: { ...shape.toPct }, toPct: { ...shape.fromPct } };
+  }
+  return {
+    kind: 'arrow',
+    fromPct: { ...shape.toPct },
+    toPct: { ...shape.fromPct },
+    bend: shape.bend === 0 ? 0 : -shape.bend,
+  };
+}
+
+/** Translates any shape within `[0..100]` without shrinking boxes or arrows. */
+export function nudgeShape(shape: AnnotationShape, dxPct: number, dyPct: number): AnnotationShape {
+  assertShape(shape);
+  requireFinite(dxPct, 'dxPct');
+  requireFinite(dyPct, 'dyPct');
+  if (shape.kind === 'pin') {
+    return {
+      kind: 'pin',
+      pointPct: {
+        x: clamp(shape.pointPct.x + dxPct, 0, 100),
+        y: clamp(shape.pointPct.y + dyPct, 0, 100),
+      },
+    };
+  }
+  if (shape.kind === 'box') {
+    const { x, y, w, h } = shape.bboxPct;
+    return {
+      kind: 'box',
+      bboxPct: {
+        x: clamp(x + dxPct, 0, Math.max(0, 100 - w)),
+        y: clamp(y + dyPct, 0, Math.max(0, 100 - h)),
+        w,
+        h,
+      },
+    };
+  }
+  const { fromPct, toPct, bend } = shape;
+  const minX = Math.min(fromPct.x, toPct.x);
+  const maxX = Math.max(fromPct.x, toPct.x);
+  const minY = Math.min(fromPct.y, toPct.y);
+  const maxY = Math.max(fromPct.y, toPct.y);
+  const dx = clamp(dxPct, -minX, 100 - maxX);
+  const dy = clamp(dyPct, -minY, 100 - maxY);
+  return {
+    kind: 'arrow',
+    fromPct: { x: clamp(fromPct.x + dx, 0, 100), y: clamp(fromPct.y + dy, 0, 100) },
+    toPct: { x: clamp(toPct.x + dx, 0, 100), y: clamp(toPct.y + dy, 0, 100) },
+    ...(bend !== undefined && { bend }),
+  };
+}
+
+/** Resizes a box from one corner while keeping the opposite corner anchored and `w,h >= minPct`. */
+export function resizeBox(
+  bbox: BBoxPct,
+  corner: BoxCorner,
+  targetPct: PointPct,
+  minPct: number = MIN_BOX_PCT,
+): BBoxPct {
+  assertBBoxPct(bbox);
+  requirePoint(targetPct);
+  requireFinite(minPct, 'minPct');
+  if (minPct < 0 || minPct > 100) {
+    throw new GeometryError(`minPct must be between 0 and 100, got ${minPct}`);
+  }
+  if (corner !== 'nw' && corner !== 'ne' && corner !== 'sw' && corner !== 'se') {
+    throw new GeometryError(`Unsupported box corner "${String(corner)}"`);
+  }
+
+  const tx = clamp(targetPct.x, 0, 100);
+  const ty = clamp(targetPct.y, 0, 100);
+  let left = bbox.x;
+  let right = bbox.x + bbox.w;
+  let top = bbox.y;
+  let bottom = bbox.y + bbox.h;
+
+  if (corner === 'nw' || corner === 'sw') {
+    right = Math.min(100, Math.max(right, minPct));
+    left = clamp(tx, 0, right - minPct);
+  } else {
+    left = Math.max(0, Math.min(left, 100 - minPct));
+    right = clamp(tx, left + minPct, 100);
+  }
+
+  if (corner === 'nw' || corner === 'ne') {
+    bottom = Math.min(100, Math.max(bottom, minPct));
+    top = clamp(ty, 0, bottom - minPct);
+  } else {
+    top = Math.max(0, Math.min(top, 100 - minPct));
+    bottom = clamp(ty, top + minPct, 100);
+  }
+
+  return { x: left, y: top, w: right - left, h: bottom - top };
 }

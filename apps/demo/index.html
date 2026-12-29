@@ -13,13 +13,24 @@
       p { margin: 0 0 12px; color: #55555b; }
       img { display: block; max-width: 100%; height: auto; border-radius: 12px; }
       #photo { margin: 20px 0; }
-      .ways { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; margin: 16px 0 40px; }
+      .ways { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; margin: 16px 0 20px; }
       .way { display: flex; flex-direction: column; padding: 16px; border: 1px solid #e3e3e6; border-radius: 12px; }
       .way p { flex: 1; }
       .way pre { margin: 0 0 12px; }
       .way .state { flex: none; margin: 12px 0 0; font-size: 14px; }
+      .controls { margin: 0 0 20px; padding: 16px; border: 1px solid #e3e3e6; border-radius: 12px; background: #fafafa; }
+      .controls-row { display: flex; flex-wrap: wrap; gap: 12px 18px; align-items: center; margin-top: 8px; }
+      .controls label { display: inline-flex; gap: 8px; align-items: center; font-size: 14px; color: #1c1c1e; }
+      .controls select { height: 34px; padding: 0 10px; border: 1px solid #d1d1d6; border-radius: 8px; font: inherit; background: #fff; color: #1c1c1e; }
+      .controls input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: #2563eb; }
+      .controls .state { margin: 10px 0 0; font-size: 14px; }
+      .page-way { margin: 0 0 36px; }
       button { align-self: start; padding: 10px 20px; border: 0; border-radius: 999px; font: inherit; color: #fff; background: #1c1c1e; cursor: pointer; }
-      button:focus-visible, a:focus-visible { outline: 3px solid #0a84ff; outline-offset: 2px; }
+      button.secondary { padding: 7px 14px; font-size: 14px; color: #1c1c1e; background: #e8e8ed; }
+      button.secondary:hover { background: #dcdce2; }
+      button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible { outline: 3px solid #0a84ff; outline-offset: 2px; }
+      .state[data-tone="error"] { color: #b42318; }
+      .state[data-tone="ok"] { color: #175cd3; }
       #received { scroll-margin-top: 80px; color: #55555b; }
       #received img { margin-bottom: 12px; }
       pre { margin: 0; padding: 12px 16px; border-radius: 12px; color: #1c1c1e; background: #f2f2f4; font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -30,7 +41,7 @@
   </head>
   <body>
     <h1>pinmark quick start</h1>
-    <p>Pick one of the two buttons, click a spot on the picture, write what should change and press Enter.</p>
+    <p>Pick one of the buttons below, click or drag to place pins, boxes, or arrows, write what should change, and press Enter.</p>
     <img id="photo" src="/images/room.png" width="1200" height="800" alt="Living room with a sofa, a lamp and plants" />
 
     <pre><code>import { annotate } from '@adonis0123/pinmark';
@@ -58,8 +69,40 @@ const photo = document.querySelector('#photo');</code></pre>
       </section>
     </div>
 
+    <section class="controls" aria-label="Theme and diagnostics controls">
+      <h2>Theme &amp; diagnostics</h2>
+      <p>Switch overlay theme live via <code>setTheme()</code>, or opt in to <code>console-errors</code> and <code>failed-requests</code> before opening an annotator to see them in Dev info and JSON/Markdown exports.</p>
+      <div class="controls-row">
+        <label>
+          Theme
+          <select id="theme" name="theme">
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+            <option value="auto">Auto (system)</option>
+          </select>
+        </label>
+        <label>
+          <input id="diagnostics" name="diagnostics" type="checkbox" />
+          Capture console &amp; failed requests
+        </label>
+        <button id="trigger-diagnostic" type="button" class="secondary">Trigger sample warning &amp; 404</button>
+      </div>
+      <p id="diagnostic-status" class="state" role="status"></p>
+    </section>
+
+    <section class="way page-way" aria-label="Page capture">
+      <h2>Capture this page</h2>
+      <p>Pass <code>document</code> to capture the current browser tab with zero extra dependencies, magnetic element snapping, and the Retake bar (press Space or 5s delay). Inside any annotator you can also try arrows, drag/resize/nudge, Dev info, and Copy/Download JSON.</p>
+      <pre><code>annotate(document, {
+  theme: 'auto',
+  onSend: ({ text, image }) => show(text, image),
+});</code></pre>
+      <button id="capture-page" type="button">Capture this page</button>
+      <p id="page-status" class="state" role="status"></p>
+    </section>
+
     <h2>What onSend received</h2>
-    <div id="received" aria-live="polite">Nothing yet. Press “Annotate and send”, add a comment, then press Send.</div>
+    <div id="received" aria-live="polite">Nothing yet. Press “Annotate and send” or “Capture this page”, add a comment, then press Send.</div>
 
     <footer>
       For contributors: the <a href="/acceptance.html">acceptance page</a> runs the same layer on harder
