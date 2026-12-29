@@ -88,8 +88,21 @@ export function createHoverHighlight<T extends HoverTarget = HoverTarget>(
     const name = hit.label?.trim() || hit.tagName.toLowerCase();
     const size = `${Math.round(hit.rect.w)}×${Math.round(hit.rect.h)}`;
     pill.textContent = `${name} · ${size}`;
-    setAttr(pill, 'data-below', hit.rect.y < 28);
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const fitsAbove = hit.rect.y >= 28;
+    const fitsBelow = hit.rect.y + hit.rect.h + 28 <= vh;
+    setAttr(pill, 'data-below', !fitsAbove && fitsBelow);
+    setAttr(pill, 'data-inside', !fitsAbove && !fitsBelow);
     el.hidden = false;
+    const pillW = Math.min(240, pill.offsetWidth || Math.min(240, pill.textContent.length * 7 + 14));
+    const minLeft = 8 - hit.rect.x;
+    const maxLeft = vw - 8 - pillW - hit.rect.x;
+    const clampedLeft =
+      minLeft > maxLeft
+        ? minLeft
+        : Math.max(minLeft, Math.min(maxLeft, !fitsAbove && !fitsBelow ? 6 : 0));
+    pill.style.left = `${Math.round(clampedLeft)}px`;
   }
 
   function schedule(): void {

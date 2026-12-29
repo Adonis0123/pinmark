@@ -6,37 +6,69 @@
     <title>pinmark quick start</title>
     <link rel="icon" href="data:," />
     <style>
+      :root {
+        --page-bg: #ffffff;
+        --page-surface: #fafafa;
+        --page-code-bg: #f2f2f4;
+        --page-ink: #1c1c1e;
+        --page-muted: #55555b;
+        --page-border: #e3e3e6;
+        --page-input-border: #d1d1d6;
+        --page-input-bg: #ffffff;
+        --page-btn-bg: #1c1c1e;
+        --page-btn-ink: #ffffff;
+        --page-sec-bg: #e8e8ed;
+        --page-sec-hover: #dcdce2;
+        --page-link: #0a58ca;
+      }
+      :root[data-backdrop="dark"] {
+        --page-bg: #09090b;
+        --page-surface: #141418;
+        --page-code-bg: #1c1c22;
+        --page-ink: #f4f4f5;
+        --page-muted: #a1a1aa;
+        --page-border: rgba(255, 255, 255, 0.12);
+        --page-input-border: rgba(255, 255, 255, 0.18);
+        --page-input-bg: #18181b;
+        --page-btn-bg: #2563eb;
+        --page-btn-ink: #ffffff;
+        --page-sec-bg: #27272a;
+        --page-sec-hover: #3f3f46;
+        --page-link: #60a5fa;
+        color-scheme: dark;
+      }
       * { box-sizing: border-box; }
-      body { max-width: 760px; margin: 40px auto; padding: 0 20px 64px; font: 16px/1.5 system-ui; color: #1c1c1e; }
+      body { max-width: 760px; margin: 40px auto; padding: 0 20px 64px; font: 16px/1.5 system-ui; color: var(--page-ink); background: var(--page-bg); transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1), color 160ms cubic-bezier(0.22, 1, 0.36, 1); }
       h1 { margin: 0 0 4px; font-size: 28px; line-height: 1.25; }
       h2 { margin: 0 0 4px; font-size: 18px; line-height: 1.4; }
-      p { margin: 0 0 12px; color: #55555b; }
+      p { margin: 0 0 12px; color: var(--page-muted); }
       img { display: block; max-width: 100%; height: auto; border-radius: 12px; }
       #photo { margin: 20px 0; }
       .ways { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; margin: 16px 0 20px; }
-      .way { display: flex; flex-direction: column; padding: 16px; border: 1px solid #e3e3e6; border-radius: 12px; }
+      .way { display: flex; flex-direction: column; padding: 16px; border: 1px solid var(--page-border); border-radius: 12px; background: var(--page-bg); }
       .way p { flex: 1; }
       .way pre { margin: 0 0 12px; }
       .way .state { flex: none; margin: 12px 0 0; font-size: 14px; }
-      .controls { margin: 0 0 20px; padding: 16px; border: 1px solid #e3e3e6; border-radius: 12px; background: #fafafa; }
+      .controls { margin: 0 0 20px; padding: 16px; border: 1px solid var(--page-border); border-radius: 12px; background: var(--page-surface); }
       .controls-row { display: flex; flex-wrap: wrap; gap: 12px 18px; align-items: center; margin-top: 8px; }
-      .controls label { display: inline-flex; gap: 8px; align-items: center; font-size: 14px; color: #1c1c1e; }
-      .controls select { height: 34px; padding: 0 10px; border: 1px solid #d1d1d6; border-radius: 8px; font: inherit; background: #fff; color: #1c1c1e; }
+      .controls label { display: inline-flex; gap: 8px; align-items: center; font-size: 14px; color: var(--page-ink); }
+      .controls select { height: 34px; padding: 0 10px; border: 1px solid var(--page-input-border); border-radius: 8px; font: inherit; background: var(--page-input-bg); color: var(--page-ink); }
       .controls input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: #2563eb; }
       .controls .state { margin: 10px 0 0; font-size: 14px; }
       .page-way { margin: 0 0 36px; }
-      button { align-self: start; padding: 10px 20px; border: 0; border-radius: 999px; font: inherit; color: #fff; background: #1c1c1e; cursor: pointer; }
-      button.secondary { padding: 7px 14px; font-size: 14px; color: #1c1c1e; background: #e8e8ed; }
-      button.secondary:hover { background: #dcdce2; }
-      button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible { outline: 3px solid #0a84ff; outline-offset: 2px; }
-      .state[data-tone="error"] { color: #b42318; }
-      .state[data-tone="ok"] { color: #175cd3; }
-      #received { scroll-margin-top: 80px; color: #55555b; }
+      button { align-self: start; padding: 10px 20px; border: 0; border-radius: 999px; font: inherit; color: var(--page-btn-ink); background: var(--page-btn-bg); cursor: pointer; }
+      button.secondary { padding: 7px 14px; font-size: 14px; color: var(--page-ink); background: var(--page-sec-bg); }
+      button.secondary:hover { background: var(--page-sec-hover); }
+      button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible { outline: 3px solid #2563eb; outline-offset: 2px; }
+      .state[data-tone="error"] { color: #ef4444; }
+      .state[data-tone="ok"] { color: #2563eb; }
+      #received { scroll-margin-top: 80px; color: var(--page-muted); }
       #received img { margin-bottom: 12px; }
-      pre { margin: 0; padding: 12px 16px; border-radius: 12px; color: #1c1c1e; background: #f2f2f4; font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+      pre { margin: 0; padding: 12px 16px; border-radius: 12px; color: var(--page-ink); background: var(--page-code-bg); font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
       code { font: inherit; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-      footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid #e3e3e6; color: #55555b; font-size: 14px; }
-      a { color: #0a58ca; }
+      footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--page-border); color: var(--page-muted); font-size: 14px; }
+      a { color: var(--page-link); }
+      @media (prefers-reduced-motion: reduce) { body { transition: none; } }
     </style>
   </head>
   <body>
@@ -74,7 +106,14 @@ const photo = document.querySelector('#photo');</code></pre>
       <p>Switch overlay theme live via <code>setTheme()</code>, or opt in to <code>console-errors</code> and <code>failed-requests</code> before opening an annotator to see them in Dev info and JSON/Markdown exports.</p>
       <div class="controls-row">
         <label>
-          Theme
+          Host backdrop
+          <select id="backdrop" name="backdrop">
+            <option value="light">Light page</option>
+            <option value="dark">Dark page</option>
+          </select>
+        </label>
+        <label>
+          Overlay theme
           <select id="theme" name="theme">
             <option value="light">Light</option>
             <option value="dark">Dark</option>

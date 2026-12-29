@@ -25,10 +25,20 @@ export type ComposerOptions = {
     /** Accessible name of the field. */
     name: string;
     submit: string;
+    /** Optional short visible label inside the primary submit button (e.g. "Save"). */
+    submitText?: string;
+    /** Optional subtle keyboard shortcut hint in the footer (e.g. "↵ Save · ⇧↵ Line"). */
+    shortcutHint?: string;
     /** Replaces `submit` while `canSubmit` is still waiting. Default: `submit`. */
     waiting?: string;
     /** Covers the box while files are held over it. */
     drop?: string;
+  };
+  /** Optional compact top context strip (e.g. mark index, target element tag, cancel hint). */
+  header?: {
+    badge?: string;
+    target?: string;
+    hint?: string;
   };
   /**
    * Counts everything in the field, blanks and line breaks at the ends too, in UTF-16 units like
@@ -101,19 +111,64 @@ export function createComposer(options: ComposerOptions): Composer {
     enterkeyhint: isCoarse() ? 'enter' : 'done',
   });
   const spinner = h('span', { class: 'composer-spinner', 'aria-hidden': 'true' });
-  const submit = h('button', { type: 'button', class: 'composer-submit' }, icon('check'), spinner);
-  const status = h('p', { class: 'composer-status', role: 'status', hidden: true });
-  const row = h(
-    'div',
-    { class: 'composer-row' },
-    ...(slots.leading ?? []),
-    input,
-    submit,
-    ...(slots.trailing ?? []),
+  const submitLabel = labels.submitText
+    ? h('span', { class: 'composer-submit-label' }, labels.submitText)
+    : null;
+  const submit = h(
+    'button',
+    {
+      type: 'button',
+      class: 'composer-submit',
+      ...(submitLabel && { 'data-labeled': true }),
+    },
+    icon('check'),
+    submitLabel,
+    spinner,
   );
-  // The status is the farthest from the text, so that nothing between them makes way for it.
+  const status = h('p', { class: 'composer-status', role: 'status', hidden: true });
+
+  const ctx =
+    options.header && (options.header.badge || options.header.target || options.header.hint)
+      ? h(
+          'div',
+          { class: 'composer-ctx' },
+          h(
+            'span',
+            { class: 'composer-ctx-left' },
+            options.header.badge ? h('span', { class: 'composer-ctx-badge' }, options.header.badge) : null,
+            options.header.target
+              ? h('span', { class: 'composer-ctx-target', title: options.header.target }, options.header.target)
+              : null,
+          ),
+          options.header.hint ? h('span', { class: 'composer-ctx-hint' }, options.header.hint) : null,
+        )
+      : null;
+
+  const row = h('div', { class: 'composer-row' }, input);
+  const footerLeft = h(
+    'div',
+    { class: 'composer-footer-left' },
+    ...(slots.leading ?? []),
+    labels.shortcutHint ? h('span', { class: 'composer-hint' }, labels.shortcutHint) : null,
+  );
+  const footerRight = h(
+    'div',
+    { class: 'composer-footer-right' },
+    ...(slots.trailing ?? []),
+    submit,
+  );
+  const footer = h('div', { class: 'composer-footer' }, footerLeft, footerRight);
+
+  // Extras sit between the writing surface and footer; when resting on bottom, extras move above the text.
   const extras = [...(slots.below ?? []), status];
-  const el = h('div', { class: 'composer', 'data-drop-label': labels.drop ?? '' }, row, ...extras);
+  const el = h(
+    'div',
+    { class: 'composer', 'data-drop-label': labels.drop ?? '' },
+    ctx,
+    row,
+    ...extras,
+    footer,
+  );
 
   let saved = options.text ?? '';
   let last = saved;
@@ -185,22 +240,40 @@ export function createComposer(options: ComposerOptions): Composer {
     setAttr(input, 'data-below', !isAtEnd);
   }
 
-  /** Where the space around it runs out, the text gives way down to this height and no further. */
+  /** Where the space around it runs out, the text gives way while always reserving footer space. */
   function setLeast(): void {
-    const { lineHeight, paddingBottom } = getComputedStyle(input);
+    const { lineHeight } = getComputedStyle(input);
+    const { paddingTop, paddingBottom } = getComputedStyle(row);
     row.style.minHeight = '';
-    const least = LEAST_LINES * Number.parseFloat(lineHeight) + Number.parseFloat(paddingBottom);
-    if (least > 0) row.style.minHeight = `${Math.min(least, input.scrollHeight)}px`;
+    const pad = (Number.parseFloat(paddingTop) || 0) + (Number.parseFloat(paddingBottom) || 0);
+    const elStyle = getComputedStyle(el);
+    const maxH = Number.parseFloat(elStyle.maxHeight);
+    const border =
+      (Number.parseFloat(elStyle.borderTopWidth) || 0) +
+      (Number.parseFloat(elStyle.borderBottomWidth) || 0);
+    const reserved = border + (ctx?.offsetHeight ?? 0) + footer.offsetHeight;
+    const cap = Number.isFinite(maxH) && maxH > 0 ? Math.max(0, maxH - reserved) : Infinity;
+    const desired = LEAST_LINES * (Number.parseFloat(lineHeight) || 0) + pad;
+    const natural = input.scrollHeight > 0 ? input.scrollHeight + pad : desired;
+    const least = Math.min(desired, natural, cap);
+    if (Number.isFinite(maxH) && maxH > 0 && cap < desired) {
+      // Tight height budget: let flex shrink the writing row so the footer never clips.
+      row.style.minHeight = `${Math.max(0, Math.floor(cap))}px`;
+    } else if (least > 0) {
+      row.style.minHeight = `${least}px`;
+    }
   }
 
   function fit(): void {
     if (!growsByItself) {
       const { scrollTop } = input;
+      const { paddingTop, paddingBottom } = getComputedStyle(row);
+      const pad = Number.parseFloat(paddingTop) + Number.parseFloat(paddingBottom);
       input.style.height = '0';
       const height = input.scrollHeight;
       input.style.height = '';
       // On the row, so that it still gives way when the space around it runs out.
-      row.style.flexBasis = `${height}px`;
+      row.style.flexBasis = `${height + pad}px`;
       input.scrollTop = scrollTop;
     }
     setLeast();
@@ -208,9 +281,15 @@ export function createComposer(options: ComposerOptions): Composer {
   }
 
   let resting: 'top' | 'bottom' = 'top';
+  let lastMaxHeight = '';
   let size = { w: 0, h: 0, text: 0, extras: 0 };
   /** Follows a change of size. The line at the resting edge of the box stays where it is. */
   function settle(): void {
+    const currentMaxHeight = el.style.maxHeight;
+    if (currentMaxHeight !== lastMaxHeight) {
+      lastMaxHeight = currentMaxHeight;
+      setLeast();
+    }
     const now = {
       w: el.offsetWidth,
       h: el.offsetHeight,
@@ -453,7 +532,7 @@ export function createComposer(options: ComposerOptions): Composer {
     restOn(edge) {
       if (edge === resting) return;
       resting = edge;
-      // The order in the document, so that the keyboard and screen readers follow what is seen.
+      // Keep ctx at top and footer at bottom; move extras above the text when growing upward.
       if (edge === 'bottom') row.before(...extras.toReversed());
       else row.after(...extras);
     },

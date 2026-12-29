@@ -174,3 +174,35 @@ it('starts over after a reset', () => {
   expect(composer.getState()).toMatchObject({ text: 'other', isDirty: false });
   expect(key(input, 'z', { metaKey: true }).defaultPrevented).toBe(true);
 });
+
+it('reserves footer height first when max-height is tightly constrained (H2)', () => {
+  const attach = document.createElement('button');
+  const remove = document.createElement('button');
+  const input = mount({
+    header: { badge: '1', target: 'Area', hint: 'Esc cancel' },
+    slots: { leading: [attach], trailing: [remove] },
+  });
+  const ctx = composer.el.querySelector<HTMLElement>('.composer-ctx')!;
+  const row = composer.el.querySelector<HTMLElement>('.composer-row')!;
+  const footer = composer.el.querySelector<HTMLElement>('.composer-footer')!;
+
+  // Simulate 667x375 landscape touch geometry: 112px maxHeight, 25px ctx, 56px coarse footer, 72px 3-line text.
+  composer.el.style.maxHeight = '112px';
+  composer.el.style.borderTopWidth = '1px';
+  composer.el.style.borderBottomWidth = '1px';
+  row.style.paddingTop = '10px';
+  row.style.paddingBottom = '10px';
+  input.style.lineHeight = '24px';
+  Object.defineProperty(ctx, 'offsetHeight', { configurable: true, value: 25 });
+  Object.defineProperty(footer, 'offsetHeight', { configurable: true, value: 56 });
+  Object.defineProperty(input, 'scrollHeight', { configurable: true, value: 72 });
+
+  type(input, 'line 1\nline 2\nline 3');
+  const rowMin = Number.parseFloat(row.style.minHeight);
+  // 112 - 2 (border) - 25 (ctx) - 56 (footer) = 29px max remaining for text row so footer never clips.
+  expect(rowMin).toBeLessThanOrEqual(29);
+  expect(rowMin).toBeGreaterThanOrEqual(0);
+  expect(footer.contains(attach)).toBe(true);
+  expect(footer.contains(remove)).toBe(true);
+  expect(footer.contains(button())).toBe(true);
+});

@@ -237,4 +237,105 @@ describe('createRetakeBar', () => {
     document.removeEventListener('click', docClick);
     life.abort();
   });
+
+  it('supports dragging the retake bar via its grip handle without leaking pointer events', () => {
+    const life = new AbortController();
+    const bar = createRetakeBar({
+      strings: stringsFor('en'),
+      signal: life.signal,
+      onCapture: vi.fn(),
+      onBack: vi.fn(),
+    });
+    document.body.append(bar.el);
+
+    const grip = bar.el.querySelector<HTMLButtonElement>('.grip')!;
+    expect(grip).not.toBeNull();
+    grip.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        button: 0,
+        pointerId: 1,
+        clientX: 100,
+        clientY: 200,
+        bubbles: true,
+        composed: true,
+        cancelable: true,
+      }),
+    );
+    window.dispatchEvent(
+      new PointerEvent('pointermove', {
+        button: 0,
+        buttons: 1,
+        pointerId: 1,
+        clientX: 140,
+        clientY: 160,
+        bubbles: true,
+      }),
+    );
+    // H1 regression: releasing directly over the grip must clear drag even under capture shielding.
+    grip.dispatchEvent(
+      new PointerEvent('pointerup', {
+        button: 0,
+        buttons: 0,
+        pointerId: 1,
+        clientX: 140,
+        clientY: 160,
+        bubbles: true,
+        composed: true,
+        cancelable: true,
+      }),
+    );
+    expect(bar.el.style.getPropertyValue('--dx')).toBe('40px');
+    expect(bar.el.style.getPropertyValue('--dy')).toBe('-40px');
+
+    // Subsequent buttonless move with the same pointerId must leave the offset unchanged.
+    window.dispatchEvent(
+      new PointerEvent('pointermove', {
+        pointerType: 'mouse',
+        buttons: 0,
+        pointerId: 1,
+        clientX: 180,
+        clientY: 125,
+        bubbles: true,
+      }),
+    );
+    expect(bar.el.style.getPropertyValue('--dx')).toBe('40px');
+    expect(bar.el.style.getPropertyValue('--dy')).toBe('-40px');
+
+    // pointercancel and lostpointercapture on the grip also end active drags cleanly.
+    for (const endEvent of ['pointercancel', 'lostpointercapture'] as const) {
+      grip.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          button: 0,
+          buttons: 1,
+          pointerId: 2,
+          clientX: 140,
+          clientY: 160,
+          bubbles: true,
+          composed: true,
+          cancelable: true,
+        }),
+      );
+      grip.dispatchEvent(
+        new PointerEvent(endEvent, {
+          pointerId: 2,
+          bubbles: true,
+          composed: true,
+          cancelable: true,
+        }),
+      );
+      window.dispatchEvent(
+        new PointerEvent('pointermove', {
+          pointerType: 'mouse',
+          buttons: 1,
+          pointerId: 2,
+          clientX: 220,
+          clientY: 100,
+          bubbles: true,
+        }),
+      );
+      expect(bar.el.style.getPropertyValue('--dx')).toBe('40px');
+      expect(bar.el.style.getPropertyValue('--dy')).toBe('-40px');
+    }
+    life.abort();
+  });
 });

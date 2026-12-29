@@ -1,8 +1,16 @@
 import type { MediaLayout, Rect } from '@ua/core';
+import { arrowQuadraticPoints, pctToClientPoint } from '@ua/core';
 import { describe, expect, it } from 'vitest';
 import type { Area, NotePlace } from './layout.js';
-import { NOTE_EXTRAS, placeNote, shiftAbove } from './layout.js';
-import { anchorRect, markBounds } from './marks.js';
+import { GAP, NOTE_EXTRAS, placeNote, shiftAbove } from './layout.js';
+import {
+  ARROW_HANDLE_PAD_PX,
+  anchorRect,
+  arrowFlipCenter,
+  BOX_HANDLE_PAD_PX,
+  FLIP_RADIUS_PX,
+  markBounds,
+} from './marks.js';
 
 const area = (w: number, h: number, more: Partial<Area> = {}): Area => ({ x: 0, y: 0, w, h, hasKeyboard: false, ...more });
 const toolbar = ({ w, h }: Area): Rect => ({ x: (w - 340) / 2, y: h - 56, w: 340, h: 44 });
@@ -52,7 +60,7 @@ describe('place of a note', () => {
         expect(isInside(rect, view)).toBe(true);
         // Next to its mark however short it is.
         const gapY = Math.max(rect.y - mark.y - mark.h, mark.y - rect.y - height);
-        expect(gapY).toBeLessThanOrEqual(at.side === 'above' || at.side === 'below' ? 10 : -20);
+        expect(gapY).toBeLessThanOrEqual(at.side === 'above' || at.side === 'below' ? GAP : -20);
       }
     }
   });
@@ -86,13 +94,16 @@ describe('place of a note', () => {
   it('ends right above a mark that leaves no room beside it', () => {
     const view = area(1280, 720);
     const mark = { x: 100, y: 400, w: 1080, h: 150 };
-    expect(place(view, mark)).toMatchObject({ side: 'above', edge: 'bottom', y: 390 });
+    expect(place(view, mark)).toMatchObject({ side: 'above', edge: 'bottom', y: 400 - GAP });
   });
 
   it('gets narrower before it covers a large area', () => {
     const view = area(1280, 720);
     const mark = { x: 196, y: 40, w: 800, h: 560 };
-    expect(place(view, mark, { top: 68 })).toMatchObject({ side: 'right', w: 262 });
+    expect(place(view, mark, { top: 68 })).toMatchObject({
+      side: 'right',
+      w: view.w - 12 - (mark.x + mark.w + GAP),
+    });
   });
 
   it('keeps its side while there is room, although another one would win now', () => {
@@ -106,7 +117,7 @@ describe('place of a note', () => {
   it('docks above the toolbar in narrow windows and above the keyboard, with the mark in view', () => {
     const views = [
       { view: area(375, 667), h: 240 },
-      { view: area(375, 320), h: 198 },
+      { view: area(375, 320), h: 194 },
       { view: area(375, 360, { y: 20, hasKeyboard: true }), h: 240 },
     ];
     for (const { view, h } of views) {
@@ -173,5 +184,88 @@ describe('place of a note', () => {
     expect(touches(rect, all)).toBe(false);
     expect(touches(rect, toolbar(view))).toBe(false);
     expect(isInside(rect, view)).toBe(true);
+  });
+
+  it('maintains >= 12px clearance from inflated box resize handles', () => {
+    const view = area(1280, 720);
+    const layout: MediaLayout = {
+      contentBox: { x: 100, y: 40, w: 1000, h: 600 },
+      naturalW: 1000,
+      naturalH: 600,
+      objectFit: 'fill',
+    };
+    const box = { kind: 'box' as const, bboxPct: { x: 10, y: 20, w: 20, h: 30 } };
+    const rawBox = anchorRect(box, layout);
+    const handleBox: Rect = {
+      x: rawBox.x - BOX_HANDLE_PAD_PX,
+      y: rawBox.y - BOX_HANDLE_PAD_PX,
+      w: rawBox.w + BOX_HANDLE_PAD_PX * 2,
+      h: rawBox.h + BOX_HANDLE_PAD_PX * 2,
+    };
+    const { all, badge } = markBounds(box, layout, view);
+    expect(all.x).toBeLessThanOrEqual(handleBox.x);
+    expect(all.x + all.w).toBeGreaterThanOrEqual(handleBox.x + handleBox.w);
+    expect(all.y + all.h).toBeGreaterThanOrEqual(handleBox.y + handleBox.h);
+
+    const at = place(view, all, { top: badge.y + badge.h, bottom: all.y + all.h });
+    const rect = note(at, at.h);
+    expect(touches(rect, handleBox)).toBe(false);
+    const clearance = Math.max(
+      rect.x - (handleBox.x + handleBox.w),
+      handleBox.x - (rect.x + rect.w),
+      rect.y - (handleBox.y + handleBox.h),
+      handleBox.y - (rect.y + rect.h),
+    );
+    expect(clearance).toBeGreaterThanOrEqual(12);
+  });
+
+  it('maintains >= 12px clearance from arrow handles and .arrow-flip button', () => {
+    const view = area(1280, 720);
+    const layout: MediaLayout = {
+      contentBox: { x: 100, y: 40, w: 1000, h: 600 },
+      naturalW: 1000,
+      naturalH: 600,
+      objectFit: 'fill',
+    };
+    const arrow = {
+      kind: 'arrow' as const,
+      fromPct: { x: 25, y: 45 },
+      toPct: { x: 45, y: 45 },
+      bend: 0,
+    };
+    const from = pctToClientPoint(arrow.fromPct, layout);
+    const to = pctToClientPoint(arrow.toPct, layout);
+    const curve = arrowQuadraticPoints(from, to, 0, { headLength: 14 });
+    const flip = arrowFlipCenter(curve, view);
+    const flipRect: Rect = {
+      x: flip.x - FLIP_RADIUS_PX,
+      y: flip.y - FLIP_RADIUS_PX,
+      w: FLIP_RADIUS_PX * 2,
+      h: FLIP_RADIUS_PX * 2,
+    };
+    const rawCurve = anchorRect(arrow, layout);
+    const handleCurve: Rect = {
+      x: rawCurve.x - ARROW_HANDLE_PAD_PX,
+      y: rawCurve.y - ARROW_HANDLE_PAD_PX,
+      w: rawCurve.w + ARROW_HANDLE_PAD_PX * 2,
+      h: rawCurve.h + ARROW_HANDLE_PAD_PX * 2,
+    };
+
+    const { all, badge } = markBounds(arrow, layout, view);
+    // Inflated markBounds must enclose both arrow handles and .arrow-flip.
+    expect(isInside(handleCurve, all)).toBe(true);
+    expect(isInside(flipRect, all)).toBe(true);
+
+    const at = place(view, all, { top: badge.y + badge.h, bottom: all.y + all.h });
+    const rect = note(at, at.h);
+    const clearanceFrom = (obstacle: Rect) =>
+      Math.max(
+        rect.x - (obstacle.x + obstacle.w),
+        obstacle.x - (rect.x + rect.w),
+        rect.y - (obstacle.y + obstacle.h),
+        obstacle.y - (rect.y + rect.h),
+      );
+    expect(clearanceFrom(handleCurve)).toBeGreaterThanOrEqual(12);
+    expect(clearanceFrom(flipRect)).toBeGreaterThanOrEqual(12);
   });
 });

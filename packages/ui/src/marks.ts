@@ -31,7 +31,12 @@ const DRAG_THRESHOLD_PX = 4;
 const ARROW_HEAD_LENGTH_PX = 14;
 const ARROW_STROKE_WIDTH_PX = 3;
 const ARROW_HALO_WIDTH_PX = 6.5;
-const FLIP_OFFSET_PX = 24;
+/** Outer protrusion of box corner resize handles + focus/shadow halo. */
+export const BOX_HANDLE_PAD_PX = 8;
+/** Outer protrusion of arrow endpoint & bend handles. */
+export const ARROW_HANDLE_PAD_PX = 6;
+export const FLIP_OFFSET_PX = 24;
+export const FLIP_RADIUS_PX = 12;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const CORNERS: readonly BoxCorner[] = ['nw', 'ne', 'sw', 'se'];
 
@@ -58,6 +63,8 @@ export type MarksState = {
   selectable: boolean;
   /** Allows dragging boxes by their body (disabled in arrow tool so arrows can start inside boxes). */
   draggableBoxes?: boolean;
+  /** True while an inline note editor is open so box resize handles dim out of the way. */
+  editing?: boolean;
   selected: string | null;
   crop: BBoxPct | null;
   /** Live arrow currently being drawn on the canvas. */
@@ -179,7 +186,32 @@ function unionRect(a: Rect, b: Rect): Rect {
   return { x, y, w: right - x, h: bottom - y };
 }
 
-/** Everything a note must not cover, and the badge alone. */
+function inflateRect(rect: Rect, pad: number): Rect {
+  return { x: rect.x - pad, y: rect.y - pad, w: rect.w + pad * 2, h: rect.h + pad * 2 };
+}
+
+/** Center of `.arrow-flip` in the same coordinate space as `curve` (clamped inside `viewport`). */
+export function arrowFlipCenter(curve: ArrowCurve, viewport: Size): Point {
+  const dx = curve.end.x - curve.start.x;
+  const dy = curve.end.y - curve.start.y;
+  const len = Math.hypot(dx, dy);
+  const nx = len > 0 ? -dy / len : 0;
+  const ny = len > 0 ? dx / len : -1;
+  let flipX = curve.midpoint.x + nx * FLIP_OFFSET_PX;
+  let flipY = curve.midpoint.y + ny * FLIP_OFFSET_PX;
+  if (flipY < 16 || flipY > viewport.h - 16) {
+    flipX = curve.midpoint.x - nx * FLIP_OFFSET_PX;
+    flipY = curve.midpoint.y - ny * FLIP_OFFSET_PX;
+  }
+  flipX = Math.max(16, Math.min(viewport.w - 16, flipX));
+  flipY = Math.max(16, Math.min(viewport.h - 16, flipY));
+  return { x: flipX, y: flipY };
+}
+
+/**
+ * Everything a note must not cover (inflated for corner resize handles, arrow endpoint/bend
+ * handles, and the `.arrow-flip` button), plus the badge alone.
+ */
 export function markBounds(
   shape: MarkShape,
   layout: MediaLayout,
@@ -192,13 +224,25 @@ export function markBounds(
   }
   if (shape.kind === 'arrow') {
     const from = pctToClientPoint(shape.fromPct, layout);
+    const to = pctToClientPoint(shape.toPct, layout);
     const badge = badgeAt(from, viewport);
-    const bounds = anchorRect(shape, layout);
-    return { all: unionRect(bounds, badge), badge };
+    const curve = arrowQuadraticPoints(from, to, shape.bend ?? 0, {
+      headLength: ARROW_HEAD_LENGTH_PX,
+    });
+    const curveBounds = inflateRect(anchorRect(shape, layout), ARROW_HANDLE_PAD_PX);
+    const flip = arrowFlipCenter(curve, viewport);
+    const flipRect: Rect = {
+      x: flip.x - FLIP_RADIUS_PX,
+      y: flip.y - FLIP_RADIUS_PX,
+      w: FLIP_RADIUS_PX * 2,
+      h: FLIP_RADIUS_PX * 2,
+    };
+    return { all: unionRect(unionRect(curveBounds, flipRect), badge), badge };
   }
   const rect = anchorRect(shape, layout);
   const badge = badgeAt(rect, viewport);
-  return { all: unionRect(rect, badge), badge };
+  const inflated = inflateRect(rect, BOX_HANDLE_PAD_PX);
+  return { all: unionRect(inflated, badge), badge };
 }
 
 function shapesEqual(a: MarkShape, b: MarkShape): boolean {
@@ -937,6 +981,7 @@ export function createMarksLayer(options: MarksLayerOptions): MarksLayer {
       masksEditable,
       selectable,
       draggableBoxes = selectable,
+      editing = false,
       selected,
       crop,
       previewArrow = null,
@@ -951,6 +996,7 @@ export function createMarksLayer(options: MarksLayerOptions): MarksLayer {
       for (const key of [...nodes.keys()]) if (!marks.some((mark) => mark.key === key)) drop(key);
       el.hidden = layout === null;
       setAttr(el, 'data-passive', !selectable);
+      setAttr(el, 'data-editing', editing);
       if (!layout) return;
       const local = (rect: Rect): Rect => ({ ...rect, x: rect.x - origin.x, y: rect.y - origin.y });
 
@@ -1053,20 +1099,8 @@ export function createMarksLayer(options: MarksLayerOptions): MarksLayer {
           moveTo(arrow.toHandle, curve.end.x, curve.end.y);
           moveTo(arrow.bendHandle, curve.midpoint.x, curve.midpoint.y);
 
-          const dx = curve.end.x - curve.start.x;
-          const dy = curve.end.y - curve.start.y;
-          const len = Math.hypot(dx, dy);
-          const nx = len > 0 ? -dy / len : 0;
-          const ny = len > 0 ? dx / len : -1;
-          let flipX = curve.midpoint.x + nx * FLIP_OFFSET_PX;
-          let flipY = curve.midpoint.y + ny * FLIP_OFFSET_PX;
-          if (flipY < 16 || flipY > viewport.h - 16) {
-            flipX = curve.midpoint.x - nx * FLIP_OFFSET_PX;
-            flipY = curve.midpoint.y - ny * FLIP_OFFSET_PX;
-          }
-          flipX = Math.max(16, Math.min(viewport.w - 16, flipX));
-          flipY = Math.max(16, Math.min(viewport.h - 16, flipY));
-          moveTo(arrow.flipBtn, flipX, flipY);
+          const flip = arrowFlipCenter(curve, viewport);
+          moveTo(arrow.flipBtn, flip.x, flip.y);
 
           arrow.fromHandle.hidden = !showHandles;
           arrow.toHandle.hidden = !showHandles;

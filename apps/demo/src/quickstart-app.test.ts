@@ -20,6 +20,10 @@ function renderQuickstartDom(): void {
     <button id="send" type="button">Annotate and send</button>
     <button id="copy" type="button">Annotate and copy</button>
     <p id="copied"></p>
+    <select id="backdrop">
+      <option value="light">Light page</option>
+      <option value="dark">Dark page</option>
+    </select>
     <select id="theme">
       <option value="light">Light</option>
       <option value="dark">Dark</option>
@@ -137,6 +141,12 @@ describe('quickstart app controls', () => {
     });
 
     const theme = document.querySelector<HTMLSelectElement>('#theme')!;
+    const backdrop = document.querySelector<HTMLSelectElement>('#backdrop')!;
+    expect(document.documentElement.dataset.backdrop).toBe('light');
+    backdrop.value = 'dark';
+    backdrop.dispatchEvent(new Event('change'));
+    expect(document.documentElement.dataset.backdrop).toBe('dark');
+
     theme.value = 'dark';
     theme.dispatchEvent(new Event('change'));
     expect(created[0]!.setTheme).toHaveBeenCalledWith('dark');

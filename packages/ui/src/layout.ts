@@ -86,7 +86,7 @@ export function clampToMedia(
   };
 }
 
-export const GAP = 10;
+export const GAP = 14;
 const MARGIN = 12;
 
 /** The part of the page that can be seen, without an on-screen keyboard or what is zoomed away. */
@@ -121,7 +121,7 @@ export type NotePlace = {
   room: number;
 };
 
-const NOTE_WIDTH = 324;
+const NOTE_WIDTH = 316;
 const NOTE_MIN_WIDTH = 240;
 /** Two lines of text, the images and a message. */
 const NOTE_ROOM = 164;

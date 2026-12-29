@@ -576,6 +576,7 @@ export function createAnnotatorWith<Target>(
   function setTheme(theme: ThemeOption): ResolvedTheme {
     currentTheme = theme;
     if (mounted) return mounted.setTheme(theme);
+    if (status) return status.setTheme(theme);
     return resolveTheme(theme);
   }
 
