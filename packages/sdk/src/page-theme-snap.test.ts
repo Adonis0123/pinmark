@@ -194,6 +194,38 @@ describe('theme and setTheme', () => {
     expect((layers()[0] as HTMLElement).dataset.theme).toBe('light');
     await annotator.destroy();
   });
+
+  it('propagates setTheme() to an active status shell while capture is pending', async () => {
+    vi.useFakeTimers();
+    try {
+      let finishCapture!: () => void;
+      const cap: CapturePlugin = {
+        id: 'slow-cap',
+        kind: 'capture',
+        supports: ['sdk'],
+        canCapture: () => true,
+        capture: () =>
+          new Promise((resolve) => {
+            finishCapture = () => resolve({ frame: mediaFrame() });
+          }),
+      };
+      const annotator = createAnnotator({ plugins: [cap, dummyOutput], theme: 'light' });
+      const opening = annotator.open(new Image());
+      await vi.advanceTimersByTimeAsync(200);
+      expect(layers()).toHaveLength(1);
+      expect((layers()[0] as HTMLElement).dataset.theme).toBe('light');
+
+      expect(annotator.setTheme('dark')).toBe('dark');
+      expect((layers()[0] as HTMLElement).dataset.theme).toBe('dark');
+
+      finishCapture();
+      await opening;
+      expect((layers()[0] as HTMLElement).dataset.theme).toBe('dark');
+      await annotator.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('magneticSnap defaults and host exclusion', () => {

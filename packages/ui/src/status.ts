@@ -7,7 +7,7 @@ import { mediaStage } from './layout.js';
 import type { LanguageOption } from './options.js';
 import { createShell } from './shell.js';
 import { stringsFor } from './strings.js';
-import type { ThemeOption } from './theme.js';
+import type { ResolvedTheme, ThemeOption } from './theme.js';
 
 export type AnnotatorStatusOptions = {
   /** `inline` shows the capsule only and leaves the page visible. */
@@ -25,6 +25,8 @@ export type AnnotatorStatusOptions = {
 export type AnnotatorStatusHandle = {
   /** Replaces the progress view. Without `canRetry` only closing is offered. Default: true. */
   fail(message: string, options?: { canRetry?: boolean }): void;
+  /** Updates the active theme while the status shell is mounted. */
+  setTheme(theme: ThemeOption): ResolvedTheme;
   destroy(): void;
 };
 
@@ -40,7 +42,7 @@ export function mountAnnotatorStatus(
   options: AnnotatorStatusOptions,
 ): AnnotatorStatusHandle {
   const mode = options.layout ?? 'fullscreen';
-  const { ui, host, signal, remove } = createShell(
+  const { ui, host, signal, setTheme, remove } = createShell(
     container,
     mode,
     options.theme !== undefined ? { theme: options.theme } : undefined,
@@ -55,7 +57,6 @@ export function mountAnnotatorStatus(
   retry.addEventListener('click', () => options.onRetry(), { signal });
   close.addEventListener('click', () => options.onCancel(), { signal });
   const spinner = h('span', { class: 'spinner', 'aria-hidden': 'true' });
-  spinner.style.marginLeft = '8px';
   const bar = h(
     'div',
     { class: 'capsule', role: 'group', 'aria-label': strings.opening.name, tabindex: -1 },
@@ -105,6 +106,7 @@ export function mountAnnotatorStatus(
         h('div', { class: 'notice float', 'data-tone': 'error' }, icon('alert'), h('p', {}, message)),
       );
     },
+    setTheme,
     destroy: remove,
   };
 }

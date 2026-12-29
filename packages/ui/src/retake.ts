@@ -41,6 +41,7 @@ const POINTER_SHIELD_EVENTS = [
   'pointerdown',
   'mousedown',
   'pointerup',
+  'pointercancel',
   'mouseup',
   'touchstart',
   'touchend',
@@ -74,6 +75,7 @@ function isEditableEvent(event: KeyboardEvent): boolean {
  */
 export function createRetakeBar(options: RetakeBarOptions): RetakeBar {
   const words = options.strings.retake;
+  const toolbarWords = options.strings.toolbar;
   const delaySeconds = Math.max(1, Math.round(options.delaySeconds ?? DEFAULT_DELAY_SECONDS));
   const engines = options.engines ? [...options.engines] : [];
   let selectedEngine: RetakeEngine | undefined = options.engine ?? engines[0];
@@ -89,6 +91,10 @@ export function createRetakeBar(options: RetakeBarOptions): RetakeBar {
 
   const menuSlot = h('div', { class: 'above' });
 
+  const grip = iconButton('grip', toolbarWords.moveHow, {
+    class: 'icon-btn grip',
+    title: toolbarWords.move,
+  });
   const captureBtn = h(
     'button',
     { type: 'button', class: 'btn primary', 'data-action': 'capture', title: words.pressSpace },
@@ -96,12 +102,12 @@ export function createRetakeBar(options: RetakeBarOptions): RetakeBar {
   );
   const delayBtn = h(
     'button',
-    { type: 'button', class: 'btn', 'data-action': 'delay' },
+    { type: 'button', class: 'btn ghost', 'data-action': 'delay' },
     words.delay5s,
   );
   const backBtn = h(
     'button',
-    { type: 'button', class: 'btn', 'data-action': 'back' },
+    { type: 'button', class: 'btn ghost', 'data-action': 'back' },
     words.back,
   );
   const hintEl = h('span', { class: 'retake-hint' }, words.pressSpace);
@@ -131,6 +137,7 @@ export function createRetakeBar(options: RetakeBarOptions): RetakeBar {
   const bar = h(
     'div',
     { class: 'retake-bar', role: 'toolbar', 'aria-label': words.name },
+    grip,
     captureBtn,
     delayBtn,
     backBtn,
@@ -140,6 +147,116 @@ export function createRetakeBar(options: RetakeBarOptions): RetakeBar {
     cancelBtn,
   );
   const el = h('div', { class: 'retake-dock', 'data-state': state }, menuSlot, bar);
+
+  let offset = { x: 0, y: 0 };
+  function positionMenu(): void {
+    const barRect = bar.getBoundingClientRect();
+    const flipBelow =
+      barRect.height > 0 &&
+      barRect.top < 180 &&
+      window.innerHeight - barRect.bottom > barRect.top;
+    setAttr(menuSlot, 'data-flip-below', flipBelow);
+    const menu = menuSlot.querySelector<HTMLElement>(':scope > .menu');
+    if (!engineBtn || !menu || barRect.width === 0) {
+      menuSlot.style.removeProperty('--popover-x');
+      return;
+    }
+    const anchorRect = engineBtn.getBoundingClientRect();
+    const popW = menu.offsetWidth || 240;
+    const margin = 12;
+    const dockCenter = barRect.left + barRect.width / 2;
+    const targetCenter = anchorRect.left + anchorRect.width / 2;
+    const minCenter = margin + popW / 2;
+    const maxCenter = Math.max(minCenter, window.innerWidth - margin - popW / 2);
+    const clampedCenter = Math.max(minCenter, Math.min(maxCenter, targetCenter));
+    menuSlot.style.setProperty('--popover-x', `${Math.round(clampedCenter - dockCenter)}px`);
+  }
+
+  function moveTo(next: { x: number; y: number }): void {
+    const box = bar.getBoundingClientRect();
+    if (box.width === 0 && box.height === 0) {
+      offset = next;
+    } else {
+      const home = { left: box.left - offset.x, top: box.top - offset.y };
+      const margin = 8;
+      const limit = (value: number, start: number, size: number, total: number) =>
+        Math.min(Math.max(value, margin - start), Math.max(margin - start, total - margin - size - start));
+      offset = {
+        x: limit(next.x, home.left, box.width, window.innerWidth),
+        y: limit(next.y, home.top, box.height, window.innerHeight),
+      };
+    }
+    el.style.setProperty('--dx', `${offset.x}px`);
+    el.style.setProperty('--dy', `${offset.y}px`);
+    positionMenu();
+  }
+
+  let drag: { id: number; x: number; y: number; from: { x: number; y: number } } | null = null;
+  function beginGripDrag(event: PointerEvent): void {
+    if (event.button !== 0) return;
+    drag = { id: event.pointerId, x: event.clientX, y: event.clientY, from: offset };
+    try {
+      grip.setPointerCapture?.(event.pointerId);
+    } catch {
+      // Synthetic pointer events in tests or detached nodes may not support pointer capture.
+    }
+  }
+  function endGripDrag(pointerId?: number): void {
+    if (!drag) return;
+    if (pointerId !== undefined && drag.id !== pointerId) return;
+    const id = drag.id;
+    drag = null;
+    try {
+      if (grip.hasPointerCapture?.(id)) grip.releasePointerCapture?.(id);
+    } catch {
+      // Ignore capture release errors if capture was already lost.
+    }
+  }
+  window.addEventListener(
+    'pointermove',
+    (event) => {
+      if (drag?.id !== event.pointerId) return;
+      if (event.pointerType === 'mouse' && event.buttons === 0) {
+        endGripDrag(event.pointerId);
+        return;
+      }
+      moveTo({ x: drag.from.x + event.clientX - drag.x, y: drag.from.y + event.clientY - drag.y });
+    },
+    { signal },
+  );
+  for (const type of ['pointerup', 'pointercancel'] as const) {
+    window.addEventListener(
+      type,
+      (event) => endGripDrag((event as PointerEvent).pointerId),
+      { signal },
+    );
+  }
+  grip.addEventListener(
+    'lostpointercapture',
+    (event) => endGripDrag((event as PointerEvent).pointerId),
+    { signal },
+  );
+  grip.addEventListener(
+    'keydown',
+    (event) => {
+      const step = { ArrowLeft: [-16, 0], ArrowRight: [16, 0], ArrowUp: [0, -16], ArrowDown: [0, 16] }[
+        event.key
+      ];
+      if (!step) return;
+      event.preventDefault();
+      event.stopPropagation();
+      moveTo({ x: offset.x + step[0]!, y: offset.y + step[1]! });
+    },
+    { signal },
+  );
+  window.addEventListener(
+    'resize',
+    () => {
+      if (offset.x !== 0 || offset.y !== 0) moveTo(offset);
+      else positionMenu();
+    },
+    { signal },
+  );
 
   function clearTimer(): void {
     if (timer !== undefined) {
@@ -193,6 +310,7 @@ export function createRetakeBar(options: RetakeBarOptions): RetakeBar {
       }),
     );
     menuSlot.replaceChildren(menu);
+    positionMenu();
   }
 
   function render(): void {
@@ -308,6 +426,12 @@ export function createRetakeBar(options: RetakeBarOptions): RetakeBar {
   // Capture-phase pointer shielding prevents clicks on RetakeBar from triggering host
   // document/window outside-click listeners or stealing focus from open host dropdowns.
   const shieldPointer = (type: (typeof POINTER_SHIELD_EVENTS)[number], event: Event) => {
+    const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+    if (type === 'pointerdown' && (path.includes(grip) || event.target === grip)) {
+      beginGripDrag(event as PointerEvent);
+    } else if (type === 'pointerup' || type === 'pointercancel') {
+      endGripDrag((event as PointerEvent).pointerId);
+    }
     if (
       type === 'mousedown' ||
       (type === 'pointerdown' && (event as PointerEvent).pointerType !== 'touch')

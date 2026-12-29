@@ -15,6 +15,7 @@ const NAMES = [
   'MB',
   'Ctrl',
   'Enter',
+  'Esc',
   'V',
   'JSON',
   'DOM',

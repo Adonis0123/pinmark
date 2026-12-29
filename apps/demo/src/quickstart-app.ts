@@ -55,6 +55,7 @@ export function initQuickstart(deps: QuickstartDeps = {}): QuickstartHandle {
   const received = doc.querySelector<HTMLElement>('#received');
   const copied = doc.querySelector<HTMLElement>('#copied');
   const pageStatus = doc.querySelector<HTMLElement>('#page-status');
+  const backdropSelect = doc.querySelector<HTMLSelectElement>('#backdrop');
   const themeSelect = doc.querySelector<HTMLSelectElement>('#theme');
   const diagnosticsToggle = doc.querySelector<HTMLInputElement>('#diagnostics');
   const triggerBtn = doc.querySelector<HTMLButtonElement>('#trigger-diagnostic');
@@ -169,6 +170,11 @@ export function initQuickstart(deps: QuickstartDeps = {}): QuickstartHandle {
     );
   }
 
+  const applyBackdrop = () => {
+    const mode = backdropSelect?.value === 'dark' ? 'dark' : 'light';
+    doc.documentElement.dataset.backdrop = mode;
+  };
+
   const onThemeChange = () => {
     currentTheme = asTheme(themeSelect?.value ?? 'light');
     annotator.setTheme(currentTheme);
@@ -234,6 +240,7 @@ export function initQuickstart(deps: QuickstartDeps = {}): QuickstartHandle {
   const life = new AbortController();
   const { signal } = life;
 
+  backdropSelect?.addEventListener('change', applyBackdrop, { signal });
   themeSelect?.addEventListener('change', onThemeChange, { signal });
   diagnosticsToggle?.addEventListener('change', onDiagnosticsChange, { signal });
   triggerBtn?.addEventListener('click', () => void onTriggerDiagnostic(), { signal });
@@ -241,6 +248,7 @@ export function initQuickstart(deps: QuickstartDeps = {}): QuickstartHandle {
   copyBtn.addEventListener('click', () => void onCopyClick(), { signal });
   pageBtn?.addEventListener('click', () => void onCapturePageClick(), { signal });
 
+  applyBackdrop();
   updateDiagnosticIdleStatus();
   updatePageInitialStatus();
 

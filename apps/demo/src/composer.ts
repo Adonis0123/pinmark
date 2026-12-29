@@ -9,6 +9,16 @@ document.adoptedStyleSheets = [sheet];
 
 const { signal: always } = new AbortController();
 
+const backdropSelect = document.querySelector<HTMLSelectElement>('#backdrop');
+const themeSelect = document.querySelector<HTMLSelectElement>('#composer-theme');
+const syncDemoChrome = () => {
+  document.documentElement.dataset.backdrop = backdropSelect?.value === 'dark' ? 'dark' : 'light';
+  document.documentElement.dataset.composerTheme = themeSelect?.value === 'dark' ? 'dark' : 'light';
+};
+backdropSelect?.addEventListener('change', syncDemoChrome, { signal: always });
+themeSelect?.addEventListener('change', syncDemoChrome, { signal: always });
+syncDemoChrome();
+
 function mount(id: string, options: ComposerOptions) {
   const composer = createComposer(options);
   document.getElementById(id)!.append(composer.el);
@@ -18,12 +28,13 @@ const say = (id: string, text: string) => {
   document.querySelector(`output[for="${id}"]`)!.textContent = text;
 };
 
-function button(label: string, path: string): HTMLButtonElement {
+function button(label: string, path: string, tone?: 'danger'): HTMLButtonElement {
   const el = document.createElement('button');
   el.type = 'button';
   el.className = 'composer-tool';
   el.title = label;
   el.setAttribute('aria-label', label);
+  if (tone) el.dataset.tone = tone;
   el.innerHTML = `<svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg>`;
   return el;
 }
@@ -59,7 +70,10 @@ function mountNewNote(): ReturnType<typeof mount> {
     labels: {
       placeholder: 'Add a note',
       name: 'New note',
-      submit: 'Save note', drop: 'Drop images to attach them',
+      submit: 'Save note',
+      submitText: 'Save',
+      shortcutHint: '↵ Save · ⇧↵ Line',
+      drop: 'Drop images to attach them',
       waiting: 'Saves as soon as the image is ready',
     },
     limit,
@@ -85,11 +99,22 @@ function mountNewNote(): ReturnType<typeof mount> {
 function mountExistingNote(): void {
   const id = 'edit-note';
   const text = 'Make the cushion green, and keep the light as it is.';
-  const remove = button('Delete note', 'M4 5.8h12M8 5.5V4h4v1.5M5.5 6l.7 10h7.6l.7-10M8.4 8.8v4.6M11.6 8.8v4.6');
+  const remove = button(
+    'Delete note',
+    'M4 5.8h12M8 5.5V4h4v1.5M5.5 6l.7 10h7.6l.7-10M8.4 8.8v4.6M11.6 8.8v4.6',
+    'danger',
+  );
   let saved = text;
   const composer = mount(id, {
     text,
-    labels: { placeholder: 'Add a note', name: 'Existing note', submit: 'Save changes' },
+    labels: {
+      placeholder: 'Add a note',
+      name: 'Existing note',
+      submit: 'Save changes',
+      submitText: 'Save',
+      shortcutHint: '↵ Save · ⇧↵ Line',
+    },
+    header: { badge: '1', target: 'div.hero-card', hint: 'Esc cancel' },
     limit,
     slots: { trailing: [remove] },
     signal: always,

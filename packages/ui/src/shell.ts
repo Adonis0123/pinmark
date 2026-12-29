@@ -69,6 +69,7 @@ const ISOLATED_EVENTS = [
 
 export type ShellOptions = {
   theme?: ThemeOption;
+  onThemeChange?: (resolved: ResolvedTheme) => void;
 };
 
 export type Shell = {
@@ -119,7 +120,7 @@ export function createShell(
 
   const life = new AbortController();
   const { signal } = life;
-  applyTheme(host, options?.theme ?? 'light', signal);
+  applyTheme(host, options?.theme ?? 'light', signal, options?.onThemeChange);
   for (const type of ISOLATED_EVENTS) {
     host.addEventListener(type, (event) => event.stopPropagation(), { signal });
   }
@@ -162,7 +163,7 @@ export function createShell(
     root,
     ui,
     signal,
-    setTheme: (theme) => applyTheme(host, theme, signal),
+    setTheme: (theme) => applyTheme(host, theme, signal, options?.onThemeChange),
     remove: () => {
       life.abort();
       host.onDetached = undefined;

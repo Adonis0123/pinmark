@@ -22,6 +22,7 @@ export function applyTheme(
   host: HTMLElement,
   theme: ThemeOption = 'light',
   signal?: AbortSignal,
+  onChange?: (resolved: ResolvedTheme) => void,
 ): ResolvedTheme {
   watchers.get(host)?.abort();
   watchers.delete(host);
@@ -42,14 +43,16 @@ export function applyTheme(
   };
   signal?.addEventListener('abort', cleanup, { once: true });
 
-  const onChange = (event: MediaQueryListEvent) => {
-    host.dataset.theme = event.matches ? 'dark' : 'light';
+  const handleChange = (event: MediaQueryListEvent) => {
+    const next: ResolvedTheme = event.matches ? 'dark' : 'light';
+    host.dataset.theme = next;
+    onChange?.(next);
   };
   if (typeof media.addEventListener === 'function') {
-    media.addEventListener('change', onChange, { signal: local.signal });
+    media.addEventListener('change', handleChange, { signal: local.signal });
   } else if (typeof media.addListener === 'function') {
-    media.addListener(onChange);
-    local.signal.addEventListener('abort', () => media.removeListener(onChange), { once: true });
+    media.addListener(handleChange);
+    local.signal.addEventListener('abort', () => media.removeListener(handleChange), { once: true });
   }
 
   return resolved;

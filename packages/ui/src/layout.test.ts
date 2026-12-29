@@ -70,11 +70,11 @@ describe('card placement', () => {
   const view = { w: 1000, h: 700 };
   it('places card cleanly across desktop edges and narrow viewports', () => {
     const cases = [
-      ['right', { x: 100, y: 100, w: 28, h: 28 }, view, { x: 138, y: 100 }],
-      ['left at the right edge', { x: 900, y: 100, w: 28, h: 28 }, view, { x: 590, y: 100 }],
-      ['inside at the bottom', { x: 100, y: 690, w: 28, h: 28 }, view, { x: 138, y: 628 }],
-      ['below on narrow screens', { x: 170, y: 100, w: 28, h: 28 }, { w: 375, h: 700 }, { x: 34, y: 138 }],
-      ['above when nothing fits below', { x: 170, y: 660, w: 28, h: 28 }, { w: 375, h: 700 }, { x: 34, y: 590 }],
+      ['right', { x: 100, y: 100, w: 28, h: 28 }, view, { x: 142, y: 100 }],
+      ['left at the right edge', { x: 900, y: 100, w: 28, h: 28 }, view, { x: 586, y: 100 }],
+      ['inside at the bottom', { x: 100, y: 690, w: 28, h: 28 }, view, { x: 142, y: 628 }],
+      ['below on narrow screens', { x: 170, y: 100, w: 28, h: 28 }, { w: 375, h: 700 }, { x: 34, y: 142 }],
+      ['above when nothing fits below', { x: 170, y: 660, w: 28, h: 28 }, { w: 375, h: 700 }, { x: 34, y: 586 }],
     ] as const;
     for (const [label, anchor, viewport, expected] of cases) {
       expect(placeCard(anchor, card, viewport), label).toEqual(expected);

@@ -1103,13 +1103,163 @@ describe('P0.4 Escape repeat guard, deep shadow returnFocusTo & theme', () => {
   });
 
   it('applies initial dark theme and supports runtime handle.setTheme()', async () => {
-    await mount({ theme: 'dark' });
+    const root = await mount({ theme: 'dark' });
     const hostEl = document.querySelector<HTMLElement>('pinmark-annotator')!;
     expect(hostEl.dataset.theme).toBe('dark');
     expect(handle!.setTheme('light')).toBe('light');
     expect(hostEl.dataset.theme).toBe('light');
     expect(handle!.setTheme('dark')).toBe('dark');
     expect(hostEl.dataset.theme).toBe('dark');
+
+    // Toolbar theme toggle button switches live between dark and light.
+    const themeBtn = $<HTMLButtonElement>(root, '[data-action="theme"]')!;
+    expect(themeBtn).not.toBeNull();
+    expect(themeBtn.getAttribute('aria-label')).toBe('Switch to light theme');
+    themeBtn.click();
+    expect(hostEl.dataset.theme).toBe('light');
+    expect(themeBtn.getAttribute('aria-label')).toBe('Switch to dark theme');
+    themeBtn.click();
+    expect(hostEl.dataset.theme).toBe('dark');
+  });
+
+  it('marks .marks with data-editing while a note editor is open', async () => {
+    const root = await mount();
+    const marksEl = $(root, '.marks')!;
+    expect(marksEl.hasAttribute('data-editing')).toBe(false);
+    press(root, at(20, 20), at(45, 45));
+    expect(marksEl.hasAttribute('data-editing')).toBe(true);
+    key(field(root)!, 'Escape');
+    expect(marksEl.hasAttribute('data-editing')).toBe(false);
+  });
+
+  it('keeps discard warning and loading status hints non-passive on mobile (M2)', async () => {
+    const root = await mount({ confirmClose: true });
+    const hintEl = $(root, '.hint')!;
+    expect(hintEl.hasAttribute('data-passive')).toBe(true);
+
+    annotate(root, 'keep me');
+    byLabel(root, 'Close annotator').click();
+    expect(hintEl.textContent).toContain('lose your annotations');
+    expect(hintEl.hasAttribute('data-passive')).toBe(false);
+
+    const statusContainer = document.createElement('div');
+    document.body.append(statusContainer);
+    const statusHandle = mountAnnotatorStatus(statusContainer, {
+      language: 'en',
+      onCancel: vi.fn(),
+      onRetry: vi.fn(),
+    });
+    const statusHint = statusContainer.querySelector('pinmark-annotator')!.shadowRoot!.querySelector('.hint')!;
+    expect(statusHint.textContent).toBe('Loading image…');
+    expect(statusHint.hasAttribute('data-passive')).toBe(false);
+    statusHandle.destroy();
+    statusContainer.remove();
+  });
+
+  it('allows wheel scrolling inside fullscreen export .menu while blocking outer canvas wheel (M3)', async () => {
+    const root = await mount();
+    byLabel(root, 'Export').click();
+    const menuEl = $(root, '.menu')!;
+    const menuItem = menuEl.querySelector('.menu-item')!;
+    const surfaceEl = $(root, '.surface')!;
+
+    const onMenu = new WheelEvent('wheel', { deltaY: 60, bubbles: true, composed: true, cancelable: true });
+    menuEl.dispatchEvent(onMenu);
+    expect(onMenu.defaultPrevented).toBe(false);
+
+    const onItem = new WheelEvent('wheel', { deltaY: 60, bubbles: true, composed: true, cancelable: true });
+    menuItem.dispatchEvent(onItem);
+    expect(onItem.defaultPrevented).toBe(false);
+
+    const onSurface = new WheelEvent('wheel', { deltaY: 60, bubbles: true, composed: true, cancelable: true });
+    surfaceEl.dispatchEvent(onSurface);
+    expect(onSurface.defaultPrevented).toBe(true);
+  });
+
+  it('clamps inspector max-height after editor lift and prioritizes inspector keyboard focus/Escape (M4)', async () => {
+    const prevW = window.innerWidth;
+    const prevH = window.innerHeight;
+    try {
+      const root = await mount();
+      annotate(root, 'mobile note');
+
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 375 });
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 667 });
+      const bar = $<HTMLElement>(root, '.capsule')!;
+      bar.getBoundingClientRect = () => new DOMRect(12, 613, 351, 42);
+
+      // Reopen the note on a narrow viewport so it docks and lifts .above by ~120px.
+      $(root, '.pin')!.click();
+      const noteEl = $<HTMLElement>(root, '.note')!;
+      Object.defineProperty(noteEl, 'offsetHeight', { configurable: true, value: 112 });
+      // Trigger openInspector while the docked note is open so render() updates lift + --popover-max-h.
+      byLabel(root, 'Dev info').click();
+
+      const above = $<HTMLElement>(root, '.above')!;
+      const liftPx = Number.parseFloat(above.style.getPropertyValue('--lift')) || 0;
+      const maxH = Number.parseFloat(above.style.getPropertyValue('--popover-max-h'));
+      expect(liftPx).toBe(120);
+      // Must leave >= 12px top margin: 613 - 10 - lift - maxH >= 12.
+      expect(613 - 10 - liftPx - maxH).toBeGreaterThanOrEqual(12);
+
+      // Focus stays inside inspector on Tab and Escape dismisses inspector before the note editor.
+      const inspectorEl = $(root, '.inspector')!;
+      expect(inspectorEl.contains(root.activeElement)).toBe(true);
+      key(inspectorEl, 'Tab');
+      expect(inspectorEl.contains(root.activeElement)).toBe(true);
+
+      key(inspectorEl, 'Escape');
+      expect($(root, '.inspector')).toBeNull();
+      expect(field(root)).not.toBeNull();
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: prevW });
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: prevH });
+    }
+  });
+
+  it('preserves keyboard focus on live mask controls across programmatic and system theme changes (M5)', async () => {
+    let dark = false;
+    const listeners: Array<(e: MediaQueryListEvent) => void> = [];
+    const origMatchMedia = window.matchMedia;
+    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => {
+      if (query === '(prefers-color-scheme: dark)') {
+        return {
+          get matches() {
+            return dark;
+          },
+          media: query,
+          addEventListener: (_type: string, fn: EventListenerOrEventListenerObject) => {
+            if (typeof fn === 'function') listeners.push(fn as (e: MediaQueryListEvent) => void);
+          },
+          removeEventListener: vi.fn(),
+        } as unknown as MediaQueryList;
+      }
+      return origMatchMedia.call(window, query);
+    });
+
+    const root = await mount({ theme: 'auto' });
+    byLabel(root, 'Black out an area').click();
+    press(root, at(20, 20), at(45, 45));
+    const removeBtn = byLabel(root, 'Remove black area 1');
+    removeBtn.focus();
+    expect(root.activeElement).toBe(removeBtn);
+
+    // 1) System prefers-color-scheme change in auto mode.
+    dark = true;
+    listeners.forEach((fn) => fn({ matches: true } as MediaQueryListEvent));
+    expect(removeBtn.isConnected).toBe(true);
+    expect(root.activeElement).toBe(removeBtn);
+    expect($<HTMLButtonElement>(root, '[data-action="theme"]')!.getAttribute('aria-label')).toBe(
+      'Switch to light theme',
+    );
+
+    // 2) Programmatic handle.setTheme() call.
+    handle!.setTheme('light');
+    expect(removeBtn.isConnected).toBe(true);
+    expect(root.activeElement).toBe(removeBtn);
+    expect($<HTMLButtonElement>(root, '[data-action="theme"]')!.getAttribute('aria-label')).toBe(
+      'Switch to dark theme',
+    );
   });
 });
 

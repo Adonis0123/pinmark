@@ -86,6 +86,7 @@ import { withoutUncollected } from './restored.js';
 import type { RetakeBar, RetakeEngine } from './retake.js';
 import { createRetakeBar } from './retake.js';
 import { defaultScopeKey } from './scope.js';
+import type { ResolvedTheme, ThemeOption } from './theme.js';
 import { createShell } from './shell.js';
 import { stringsFor } from './strings.js';
 import { filesOf, hasFiles, isEditable } from './transfer.js';
@@ -250,11 +251,15 @@ export function mountAnnotator(
   }
 
   const returnFocusTo = deepActiveElement();
-  const shell = createShell(
-    container,
-    layoutMode,
-    options.theme !== undefined ? { theme: options.theme } : undefined,
-  );
+  let resolvedTheme: ResolvedTheme = 'light';
+  const shell = createShell(container, layoutMode, {
+    ...(options.theme !== undefined && { theme: options.theme }),
+    onThemeChange: (next) => {
+      resolvedTheme = next;
+      capsule.setTheme(resolvedTheme);
+    },
+  });
+  resolvedTheme = shell.host.dataset.theme === 'dark' ? 'dark' : 'light';
   const { root, ui, signal } = shell;
   const strings = stringsFor(options.language);
   ui.lang = strings.locale;
@@ -446,6 +451,11 @@ export function mountAnnotator(
     onTool: (next) => setTool(next),
     ...(options.onRetake && { onRetake: () => enterRetake() }),
     onInspect: () => (inspector ? closeInspector() : openInspector()),
+    onToggleTheme: () => {
+      const next: ThemeOption = resolvedTheme === 'dark' ? 'light' : 'dark';
+      resolvedTheme = shell.setTheme(next);
+      capsule.setTheme(resolvedTheme);
+    },
     onExport: () => (menu ? closeMenu() : openMenu()),
     onSend: () => openPreview(),
     onClose: () => void requestClose(),
@@ -819,12 +829,17 @@ export function mountAnnotator(
    * then a docked note takes the room that shows the mark. Messages never give way.
    */
   function fitInto({ el, messageHeight }: NoteEditor, { side, h: height, room }: NotePlace): void {
-    const padding = Number.parseFloat(getComputedStyle(el).paddingTop) * 2;
-    // Not scrollHeight, which leaves out the padding at the end.
+    const cs = getComputedStyle(el);
+    const chrome =
+      Number.parseFloat(cs.paddingTop) +
+      Number.parseFloat(cs.paddingBottom) +
+      Number.parseFloat(cs.borderTopWidth) +
+      Number.parseFloat(cs.borderBottomWidth);
+    // Not scrollHeight, which leaves out the padding/border at the end.
     const needed = () =>
       [...el.children].reduce(
         (sum, part) => sum + (part instanceof HTMLElement && part.localName !== 'dialog' ? part.offsetHeight : 0),
-        padding,
+        chrome,
       );
     const most = side === 'dock' ? Math.min(height, DOCK_CONTENT + messageHeight()) : height;
     for (const step of [false, 'little', 'scarce', 'over', 'none'] as const) {
@@ -878,6 +893,7 @@ export function mountAnnotator(
       masksEditable: tool === 'redact' && !sent,
       selectable: (tool === 'annotate' || tool === 'arrow') && !sent,
       draggableBoxes: tool === 'annotate' && !sent,
+      editing: editing !== null,
       selected: editing ? editing.key : null,
       crop,
       previewArrow,
@@ -900,6 +916,7 @@ export function mountAnnotator(
       sendTitle: words.tooltip,
       menuOpen: menu !== null,
       inspectOpen: inspector !== null,
+      theme: resolvedTheme,
       confirm: confirming ? fitting(strings.confirm.question) : null,
     });
     syncInspector();
@@ -1046,13 +1063,37 @@ export function mountAnnotator(
   /** `isSwap`: the note of another mark was just there, so this one takes its place at once. */
   type Opening = { isKeyboard?: boolean; isSwap?: boolean };
 
+  function shapeLabel(shape: AnnotationShape): string {
+    if (shape.kind === 'box') return strings.note.shapeBox;
+    if (shape.kind === 'arrow') return strings.note.shapeArrow;
+    return strings.note.shapePin;
+  }
+
+  function itemTargetLabel(id: string, shape: AnnotationShape): string {
+    const item = session.items.find((candidate) => candidate.id === id);
+    const dom = item?.enrichment.dom;
+    if (dom && 'matches' in dom && dom.matches[0]) {
+      const m = dom.matches[0];
+      return m.cssSelector || m.tagName.toLowerCase();
+    }
+    return shapeLabel(shape);
+  }
+
   function openEditor(
     key: string,
     shape: AnnotationShape,
-    { comment = '', attachments = [] }: { comment?: string; attachments?: SessionAsset[] } = {},
+    {
+      comment = '',
+      attachments = [],
+      targetLabel,
+    }: { comment?: string; attachments?: SessionAsset[]; targetLabel?: string | null } = {},
     opening: Opening = {},
   ): void {
     if (key !== DRAFT) lastSelectedId = key;
+    const existingItem = key === DRAFT ? undefined : session.items.find((item) => item.id === key);
+    const seq = existingItem ? existingItem.seq : session.items.length + 1;
+    const resolvedTarget =
+      targetLabel ?? (existingItem ? itemTargetLabel(existingItem.id, shape) : shapeLabel(shape));
     const life = new AbortController();
     const field = createNoteEditor({
       comment,
@@ -1060,6 +1101,7 @@ export function mountAnnotator(
       limits,
       strings,
       isNew: key === DRAFT,
+      context: { seq, target: resolvedTarget },
       signal: life.signal,
       onHeightChange: () => {
         if (editing?.field === field) render();
@@ -1277,9 +1319,9 @@ export function mountAnnotator(
     render();
   }
 
-  function addShape(shape: AnnotationShape, isSwap: boolean): void {
+  function addShape(shape: AnnotationShape, isSwap: boolean, targetLabel?: string | null): void {
     if (tool === 'annotate' || (tool === 'arrow' && shape.kind === 'arrow')) {
-      openEditor(DRAFT, shape, {}, { isSwap });
+      openEditor(DRAFT, shape, { targetLabel }, { isSwap });
     } else if (shape.kind === 'box' && tool === 'redact') {
       edit(addRedactionMask(session, frame().id, shape.bboxPct));
     } else if (shape.kind === 'box') {
@@ -1388,15 +1430,20 @@ export function mountAnnotator(
     drag = null;
     dragBox.hidden = true;
     previewArrow = null;
+    const snappedLabel = startTarget
+      ? startTarget.label?.trim() || startTarget.tagName.toLowerCase()
+      : null;
     if (!cancelled && tool === 'arrow') {
       if (moved && toPct && (toPct.x !== from.x || toPct.y !== from.y)) {
-        addShape({ kind: 'arrow', fromPct: from, toPct }, isSwap);
+        addShape({ kind: 'arrow', fromPct: from, toPct }, isSwap, snappedLabel);
       }
     } else if (!cancelled && area && area.w >= DRAG_THRESHOLD_PX && area.h >= DRAG_THRESHOLD_PX) {
       let bbox = area.bbox;
+      let boxTargetLabel: string | null = null;
       if (tool === 'annotate' && !event.altKey && startTarget && magneticEnabled() && layout) {
         const endTarget = options.resolveMagneticTarget?.(pointOf(event)) ?? null;
         if (endTarget && sameRect(startTarget.rect, endTarget.rect)) {
+          boxTargetLabel = snappedLabel;
           const tl = clientToClampedPct({ x: startTarget.rect.x, y: startTarget.rect.y }, layout);
           const br = clientToClampedPct(
             { x: startTarget.rect.x + startTarget.rect.w, y: startTarget.rect.y + startTarget.rect.h },
@@ -1405,17 +1452,19 @@ export function mountAnnotator(
           if (tl && br) bbox = bboxPctFromPoints(tl, br);
         }
       }
-      addShape({ kind: 'box', bboxPct: bbox }, isSwap);
+      addShape({ kind: 'box', bboxPct: bbox }, isSwap, boxTargetLabel);
     } else if (!cancelled && !moved) {
       let pointPct = from;
+      let pinTargetLabel: string | null = null;
       if (tool === 'annotate' && !event.altKey && startTarget && layout) {
+        pinTargetLabel = snappedLabel;
         const center = {
           x: startTarget.rect.x + startTarget.rect.w / 2,
           y: startTarget.rect.y + startTarget.rect.h / 2,
         };
         pointPct = clientToClampedPct(center, layout) ?? from;
       }
-      addShape({ kind: 'pin', pointPct }, isSwap);
+      addShape({ kind: 'pin', pointPct }, isSwap, pinTargetLabel);
     }
     if (staying) fadeOut(staying);
     staying = null;
@@ -1474,6 +1523,7 @@ export function mountAnnotator(
     inspector = { popover, life };
     notify(null);
     capsule.above.prepend(popover.el);
+    capsule.positionAbove(capsule.inspectButton);
     render();
     popover.focus();
   }
@@ -1484,6 +1534,7 @@ export function mountAnnotator(
     inspector.popover.destroy();
     inspector.life.abort();
     inspector = null;
+    capsule.positionAbove(null);
     render();
     if (hadFocus) capsule.inspectButton?.focus({ preventScroll: true });
   }
@@ -1803,6 +1854,7 @@ export function mountAnnotator(
     menu = { el, life };
     notify(null);
     capsule.above.prepend(el);
+    capsule.positionAbove(capsule.exportButton);
     render();
     el.querySelector<HTMLButtonElement>(':scope > button:not([disabled])')?.focus({
       preventScroll: true,
@@ -1815,6 +1867,7 @@ export function mountAnnotator(
     menu.life.abort();
     menu.el.remove();
     menu = null;
+    capsule.positionAbove(null);
     render();
     if (hadFocus) capsule.exportButton.focus({ preventScroll: true });
   }
@@ -2119,6 +2172,20 @@ export function mountAnnotator(
       if (retake) return;
       if (!isEventFor(shell.host, event)) return;
       const mine = event.composedPath().includes(shell.host);
+      if (
+        inspector &&
+        (event.composedPath().includes(inspector.popover.el) ||
+          inspector.popover.el.contains(root.activeElement))
+      ) {
+        if (event.key === 'Escape' && !isImeKey(event)) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          if (!event.repeat) closeInspector();
+          return;
+        }
+        if (wrapTab(event, inspector.popover.el, root.activeElement)) return;
+        return;
+      }
       if (editing) {
         const { el, handleKey } = editing.field;
         // The note answers its own keys. Tab stays with it as well, until Escape.
@@ -2231,7 +2298,7 @@ export function mountAnnotator(
       (event) => {
         const scrolls = event
           .composedPath()
-          .some((node) => node instanceof Element && node.matches('.payload, .composer, .inspector-body'));
+          .some((node) => node instanceof Element && node.matches('.payload, .composer, .inspector-body, .menu'));
         if (!scrolls) event.preventDefault();
       },
       { passive: false, signal },
@@ -2251,7 +2318,11 @@ export function mountAnnotator(
   let destroyed: Promise<void> | null = null;
   return {
     getSession: () => session,
-    setTheme: (theme) => shell.setTheme(theme),
+    setTheme: (theme) => {
+      resolvedTheme = shell.setTheme(theme);
+      capsule.setTheme(resolvedTheme);
+      return resolvedTheme;
+    },
     destroy: () => (destroyed ??= Promise.resolve(teardown()).then(() => undefined)),
     written: () => writeInOrder(pluginHost, session.scopeKey, async () => undefined),
   };

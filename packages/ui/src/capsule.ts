@@ -1,6 +1,7 @@
 import { h, icon, iconButton, setAttr } from './dom.js';
 import { keyLabel } from './keys.js';
 import type { Strings } from './strings.js';
+import type { ResolvedTheme } from './theme.js';
 
 export type Tool = 'annotate' | 'arrow' | 'redact' | 'crop';
 export type Notice = {
@@ -23,6 +24,8 @@ export type CapsuleState = {
   menuOpen: boolean;
   /** Whether the Dev Info inspector popover is currently open. */
   inspectOpen?: boolean;
+  /** Current resolved theme for the sun/moon toggle icon. */
+  theme?: ResolvedTheme;
   /** Set while asking whether to throw annotations away. */
   confirm: string | null;
 };
@@ -34,16 +37,22 @@ export type Capsule = {
   exportButton: HTMLButtonElement;
   inspectButton: HTMLButtonElement | null;
   retakeButton: HTMLButtonElement | null;
+  themeButton: HTMLButtonElement | null;
   update(state: CapsuleState): void;
+  /** Updates theme toggle icon and label in place without re-rendering unrelated canvas controls. */
+  setTheme(theme: ResolvedTheme): void;
   notify(notice: Notice | null): void;
   /** Moves focus into the Keep/Discard confirmation controls. */
   focusConfirm(): void;
   /** Moves menu and notices up by this much, over a note that is docked above the bar. */
   lift(height: number): void;
+  /** Anchors the open popover (`.menu` / `.inspector`) to its trigger and flips below when near top. */
+  positionAbove(anchor?: HTMLElement | null): void;
   clamp(): void;
 };
 
 const SUCCESS_MS = 2600;
+const FLIP_BELOW_THRESHOLD = 260;
 
 export function createCapsule(options: {
   signal: AbortSignal;
@@ -51,6 +60,7 @@ export function createCapsule(options: {
   onTool(tool: Tool): void;
   onRetake?: () => void;
   onInspect?: () => void;
+  onToggleTheme?: () => void;
   onExport(): void;
   onSend(): void;
   onClose(): void;
@@ -58,9 +68,9 @@ export function createCapsule(options: {
   onKeep(): void;
 }): Capsule {
   const { signal } = options;
-  const { toolbar: words, confirm, hints } = options.strings;
-  const longestHint = hints.count(99).wide;
+  const { toolbar: words, confirm, theme: themeWords } = options.strings;
   const on = (el: HTMLElement, run: () => void) => el.addEventListener('click', run, { signal });
+  const sep = () => h('span', { class: 'capsule-sep', 'aria-hidden': 'true' });
 
   const grip = iconButton('grip', words.moveHow, {
     class: 'icon-btn grip',
@@ -69,12 +79,19 @@ export function createCapsule(options: {
   const annotate = iconButton('comment', words.annotate);
   const arrow = iconButton('arrow', words.arrow);
   const redact = iconButton('redact', words.blackOut);
+  const sepTools = sep();
   const retakeButton = options.onRetake ? iconButton('camera', words.retake) : null;
   const inspectButton = options.onInspect
     ? iconButton('inspect', words.inspect, { 'aria-haspopup': 'dialog', 'aria-expanded': 'false' })
     : null;
+  const themeButton = options.onToggleTheme
+    ? iconButton('moon', themeWords.switchToDark, { 'data-action': 'theme' })
+    : null;
+  const hasUtilities = Boolean(retakeButton || inspectButton || themeButton);
+  const sepUtilities = hasUtilities ? sep() : null;
   const hint = h('span', { class: 'hint' });
   const paste = h('span', { class: 'keys' }, h('kbd', {}, keyLabel('V')), ` ${words.pasteImage}`);
+  const sepActions = sep();
   const exportButton = iconButton('export', words.export, { 'aria-haspopup': 'menu' });
   const send = h('button', { type: 'button', class: 'btn primary' });
   const close = iconButton('close', words.close);
@@ -85,6 +102,7 @@ export function createCapsule(options: {
   on(redact, () => options.onTool('redact'));
   if (retakeButton && options.onRetake) on(retakeButton, options.onRetake);
   if (inspectButton && options.onInspect) on(inspectButton, options.onInspect);
+  if (themeButton && options.onToggleTheme) on(themeButton, options.onToggleTheme);
   on(exportButton, options.onExport);
   on(send, options.onSend);
   on(close, options.onClose);
@@ -101,10 +119,14 @@ export function createCapsule(options: {
       annotate,
       arrow,
       redact,
+      sepTools,
       retakeButton,
       inspectButton,
+      themeButton,
+      sepUtilities,
       hint,
       paste,
+      sepActions,
       exportButton,
       send,
       close,
@@ -113,6 +135,61 @@ export function createCapsule(options: {
     ],
   );
   const dock = h('div', { class: 'dock' }, above, bar);
+
+  let currentAnchor: HTMLElement | null = null;
+  let currentLift = 0;
+  let lastThemeIcon: ResolvedTheme | null = null;
+
+  function applyThemeButton(theme: ResolvedTheme): void {
+    if (!themeButton) return;
+    const label = theme === 'dark' ? themeWords.switchToLight : themeWords.switchToDark;
+    themeButton.setAttribute('aria-label', label);
+    themeButton.title = label;
+    if (lastThemeIcon !== theme) {
+      lastThemeIcon = theme;
+      themeButton.replaceChildren(icon(theme === 'dark' ? 'sun' : 'moon'));
+    }
+  }
+
+  function positionAbove(anchor: HTMLElement | null | undefined = currentAnchor): void {
+    currentAnchor = anchor ?? null;
+    const barRect = bar.getBoundingClientRect();
+    const popover = above.querySelector<HTMLElement>(':scope > .menu, :scope > .inspector');
+    const liveHeight = live.offsetHeight > 0 ? live.offsetHeight + 8 : 0;
+    const viewportH = window.innerHeight;
+    const availAbove =
+      barRect.height > 0
+        ? Math.max(0, Math.floor(barRect.top - 10 - currentLift - liveHeight - 12))
+        : Math.max(0, viewportH - 120 - currentLift);
+    const availBelow =
+      barRect.height > 0
+        ? Math.max(0, Math.floor(viewportH - barRect.bottom - 10 - 12))
+        : 0;
+    const neededAbove = popover
+      ? Math.min(FLIP_BELOW_THRESHOLD, popover.offsetHeight || FLIP_BELOW_THRESHOLD)
+      : FLIP_BELOW_THRESHOLD;
+    const flipBelow =
+      barRect.height > 0 &&
+      availAbove < neededAbove &&
+      availBelow > availAbove;
+    setAttr(above, 'data-flip-below', flipBelow);
+    const maxRoom = flipBelow ? availBelow : availAbove;
+    above.style.setProperty('--popover-max-h', `${Math.max(0, maxRoom)}px`);
+
+    if (!currentAnchor || !popover || barRect.width === 0) {
+      above.style.removeProperty('--popover-x');
+      return;
+    }
+    const anchorRect = currentAnchor.getBoundingClientRect();
+    const popW = popover.offsetWidth || 296;
+    const margin = 12;
+    const dockCenter = barRect.left + barRect.width / 2;
+    const targetCenter = anchorRect.left + anchorRect.width / 2;
+    const minCenter = margin + popW / 2;
+    const maxCenter = Math.max(minCenter, window.innerWidth - margin - popW / 2);
+    const clampedCenter = Math.max(minCenter, Math.min(maxCenter, targetCenter));
+    above.style.setProperty('--popover-x', `${Math.round(clampedCenter - dockCenter)}px`);
+  }
 
   let offset = { x: 0, y: 0 };
   function moveTo(next: { x: number; y: number }): void {
@@ -128,6 +205,7 @@ export function createCapsule(options: {
     };
     dock.style.setProperty('--dx', `${offset.x}px`);
     dock.style.setProperty('--dy', `${offset.y}px`);
+    positionAbove();
   }
 
   let drag: { id: number; x: number; y: number; from: { x: number; y: number } } | null = null;
@@ -193,13 +271,21 @@ export function createCapsule(options: {
     exportButton,
     inspectButton,
     retakeButton,
+    themeButton,
     notify,
     focusConfirm: () => {
       if (!keep.hidden) keep.focus({ preventScroll: true });
     },
-    lift: (height) => above.style.setProperty('--lift', `${height}px`),
+    setTheme: applyThemeButton,
+    lift: (height) => {
+      currentLift = Math.max(0, height);
+      above.style.setProperty('--lift', `${currentLift}px`);
+      positionAbove();
+    },
+    positionAbove,
     clamp: () => {
       if (offset.x !== 0 || offset.y !== 0) moveTo(offset);
+      else positionAbove();
     },
     update(state) {
       const asking = state.confirm !== null;
@@ -208,8 +294,12 @@ export function createCapsule(options: {
         annotate,
         arrow,
         redact,
+        sepTools,
         ...(retakeButton ? [retakeButton] : []),
         ...(inspectButton ? [inspectButton] : []),
+        ...(themeButton ? [themeButton] : []),
+        ...(sepUtilities ? [sepUtilities] : []),
+        sepActions,
         exportButton,
         send,
         close,
@@ -217,14 +307,15 @@ export function createCapsule(options: {
       for (const el of regular) el.hidden = asking;
       keep.hidden = discard.hidden = !asking;
       hint.textContent = state.confirm ?? state.hint;
-      hint.dataset.longest = asking ? '' : longestHint;
       hint.title = hint.textContent;
+      setAttr(hint, 'data-passive', !asking);
       paste.hidden = asking || !state.offerPaste;
       setAttr(annotate, 'aria-pressed', String(state.tool === 'annotate'));
       setAttr(arrow, 'aria-pressed', String(state.tool === 'arrow'));
       setAttr(redact, 'aria-pressed', String(state.tool === 'redact'));
       if (inspectButton) setAttr(inspectButton, 'aria-expanded', String(Boolean(state.inspectOpen)));
       setAttr(exportButton, 'aria-expanded', String(state.menuOpen));
+      applyThemeButton(state.theme === 'dark' ? 'dark' : 'light');
       annotate.disabled = arrow.disabled = redact.disabled = exportButton.disabled = state.busy;
       if (retakeButton) retakeButton.disabled = state.busy;
       if (inspectButton) inspectButton.disabled = state.busy;
@@ -233,6 +324,7 @@ export function createCapsule(options: {
       send.title = words.withKey(state.sendTitle, keyLabel('Enter'));
       // Half a hint only looks broken. Hidden but still there, for screen readers.
       setAttr(hint, 'data-cut', !asking && hint.scrollWidth > hint.clientWidth);
+      positionAbove();
     },
   };
 }

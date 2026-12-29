@@ -30,8 +30,23 @@ export type NoteEditor = Pick<Composer, 'el' | 'focus' | 'handleKey' | 'restOn' 
     takeImages(): TakenImages;
   };
 
-function tool(name: 'attach' | 'trash', label: string, title: string): HTMLButtonElement {
-  return h('button', { type: 'button', class: 'composer-tool', 'aria-label': label, title }, icon(name));
+function tool(
+  name: 'attach' | 'trash',
+  label: string,
+  title: string,
+  tone?: 'danger',
+): HTMLButtonElement {
+  return h(
+    'button',
+    {
+      type: 'button',
+      class: 'composer-tool',
+      'aria-label': label,
+      title,
+      ...(tone && { 'data-tone': tone }),
+    },
+    icon(name),
+  );
 }
 
 /** The composer with reference images and a delete button, for one annotation. */
@@ -42,6 +57,8 @@ export function createNoteEditor(options: {
   strings: Strings;
   /** Existing annotations can be deleted. */
   isNew: boolean;
+  /** Optional annotation badge number & snapped target tag for the compact top context strip. */
+  context?: { seq?: number | null; target?: string | null };
   signal: AbortSignal;
   onHeightChange(): void;
   onSubmit(): void;
@@ -52,8 +69,9 @@ export function createNoteEditor(options: {
   const { note, images } = strings;
   const picker = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true });
   const attach = tool('attach', images.attach, images.attachTitle());
-  const remove = tool('trash', note.remove, note.remove);
+  const remove = tool('trash', note.remove, note.remove, 'danger');
   const number = new Intl.NumberFormat();
+  const initialTrimmed = options.comment.trim();
 
   const tray = createAttachmentTray({
     initial: options.attachments,
@@ -63,23 +81,38 @@ export function createNoteEditor(options: {
     onStep: (step) => composer.addStep(step),
     onChange: () => composer.refresh(),
   });
+  const header =
+    options.context && (options.context.seq != null || options.context.target)
+      ? {
+          ...(options.context.seq != null && { badge: String(options.context.seq) }),
+          ...(options.context.target && { target: options.context.target }),
+          hint: note.cancelHint,
+        }
+      : { hint: note.cancelHint };
   const composer = createComposer({
     text: options.comment,
     labels: {
       placeholder: note.placeholder,
       name: note.name,
       submit: note.save,
+      submitText: note.saveShort,
+      shortcutHint: note.shortcutHint,
       waiting: note.waiting,
       drop: note.drop,
     },
+    header,
     limit: {
       max: MAX_NOTE_LENGTH,
       counter: (count, max) => note.counter(number.format(count), number.format(max)),
       tooLong: (count, max) => note.tooLong(number.format(count - max)),
     },
-    // An existing note can be submitted without content: that brings its old content back.
+    // Disabled when empty on a new note, or unchanged on an existing note; emptying an existing note
+    // still submits so `settleEditor` restores the previous text and explains how to delete.
     canSubmit: (text) =>
-      tray.whenReady() ?? (text !== '' || !tray.isEmpty() || !options.isNew),
+      tray.whenReady() ??
+      (options.isNew
+        ? text !== '' || !tray.isEmpty()
+        : text !== initialTrimmed || tray.isChanged()),
     slots: {
       leading: [attach],
       trailing: options.isNew ? [] : [remove],
