@@ -40,7 +40,7 @@ export type ConfigResult = {
   errors: Record<string, string>;
 };
 
-export const isChoice = (field: ConfigField): field is ChoiceField => 'enum' in field;
+const isChoice = (field: ConfigField): field is ChoiceField => 'enum' in field;
 
 function isWebUrl(value: string): boolean {
   try {

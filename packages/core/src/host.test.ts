@@ -108,7 +108,7 @@ describe('registration and lifecycle', () => {
       ['duplicate id', ok],
       ['bad id', { ...ok, id: 'a b' }],
       ['prototype id', { ...ok, id: '__proto__' }],
-      ['other host only', { ...ok, id: 'b', supports: ['extension'] }],
+      ['no host', { ...ok, id: 'b', supports: [] }],
       ['unknown host', { ...ok, id: 'b', supports: ['sdk', 'tv'] }],
       ['unknown kind', { ...ok, id: 'b', kind: 'magic' }],
       ['inherited kind', { ...ok, id: 'b', kind: 'toString' }],

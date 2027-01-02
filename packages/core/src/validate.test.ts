@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { ValidationError } from './errors.js';
-import { isSameCaptureOwnership } from './ownership.js';
 import type { AnnotationSession, EnvContext } from './types.js';
 import {
   assertBBoxPct,
@@ -167,25 +166,6 @@ describe('EnvContext', () => {
     expect(isEnvContext({ ...env, dpr: 0 })).toBe(false);
     expect(isEnvContext({ ...env, viewport: { w: NaN, h: 1 } })).toBe(false);
     expect(isEnvContext({ ...env, title: undefined })).toBe(false);
-  });
-});
-
-describe('isSameCaptureOwnership', () => {
-  const base = { captureId: 'c', windowId: 1, tabId: 2, documentId: 'd', switchCount: 3 };
-
-  it('matches only complete records where every field is equal', () => {
-    expect(isSameCaptureOwnership(base, { ...base })).toBe(true);
-    for (const change of [
-      { captureId: 'x' },
-      { windowId: 9 },
-      { tabId: 9 },
-      { documentId: 'x' },
-      { switchCount: 5 },
-    ]) {
-      expect(isSameCaptureOwnership(base, { ...base, ...change })).toBe(false);
-    }
-    const partial = { ...base, documentId: undefined as unknown as string };
-    expect(isSameCaptureOwnership(partial, partial)).toBe(false);
   });
 });
 

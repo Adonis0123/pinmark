@@ -62,7 +62,7 @@ import {
 
 export const DEFAULT_ENRICHER_TIMEOUT_MS = 3000;
 
-const HOSTS: readonly HostKind[] = ['sdk', 'extension'];
+const HOSTS: readonly HostKind[] = ['sdk'];
 const CAPABILITIES: readonly PluginCapability[] = [
   'read:clean-image',
   'read:redacted-image',
@@ -141,7 +141,7 @@ export interface PluginHost {
     target: unknown,
     options?: { pluginId?: string; signal?: AbortSignal },
   ): Promise<CaptureResult>;
-  /** Registers a frame captured elsewhere, e.g. by the extension background process. */
+  /** Registers a frame that was not captured through this host. */
   attachFrame(result: CaptureResult, options?: { target?: unknown }): void;
   releaseFrame(frameId: string): void;
 

@@ -25,7 +25,7 @@ export const imageEditPromptMeta = definePluginMeta({
       zh: '复制带百分比坐标的修图提示词，参考图存成文件。原图保持原始文件，不重新编码。',
     },
   ),
-  supports: ['sdk', 'extension'],
+  supports: ['sdk'],
   capabilities: ['read:clean-image', 'read:redacted-image'],
   defaultEnabled: true,
   status: 'ready',

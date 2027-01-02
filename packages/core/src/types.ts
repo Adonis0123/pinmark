@@ -178,7 +178,7 @@ export type AnnotationSession = {
   environment?: EnvContext;
 };
 
-export type HostKind = 'sdk' | 'extension';
+export type HostKind = 'sdk';
 
 /** Declared for review and settings UI. Core validates the names but does not sandbox plugins. */
 export type PluginCapability = 'read:clean-image' | 'read:redacted-image' | 'read:dom' | 'network';
@@ -436,23 +436,4 @@ export type EnvContext = {
   /** Redacted by the collector, and again on output. */
   url: string;
   title: string;
-};
-
-/**
- * Identity of a page at capture time. Take one before and one after the screenshot call and
- * discard the frame unless `isSameCaptureOwnership` returns true.
- *
- * A `captureId` may be claimed once only: the extension must refuse a second claim, because any
- * page can embed the same extension frame URL again.
- */
-export type CaptureOwnership = {
-  captureId: string;
-  windowId: number;
-  tabId: number;
-  documentId: string;
-  /**
-   * Counter bumped on every tab activation or navigation. Without it, switching away and back
-   * during the capture is undetectable because all ids match again.
-   */
-  switchCount: number;
 };

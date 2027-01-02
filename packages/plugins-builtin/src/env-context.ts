@@ -9,7 +9,7 @@ export const envContextMeta = definePluginMeta({
   kind: 'enricher',
   label: '浏览器与环境信息',
   description: '附上浏览器、系统、语言、时区、窗口和屏幕尺寸，以及脱敏后的网址和标题。',
-  supports: ['sdk', 'extension'],
+  supports: ['sdk'],
   capabilities: [],
   defaultEnabled: true,
   status: 'ready',

@@ -167,7 +167,7 @@ export type SkippedPlugin = {
 };
 
 /** Whether a plugin runs under these settings. Reserved ones never do, required ones always. */
-export function isPluginEnabled(meta: PluginMeta, setting: PluginSetting | undefined): boolean {
+function isPluginEnabled(meta: PluginMeta, setting: PluginSetting | undefined): boolean {
   if (meta.status === 'reserved') return false;
   return meta.required === true || (setting?.enabled ?? meta.defaultEnabled);
 }

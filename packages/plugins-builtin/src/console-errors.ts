@@ -18,7 +18,7 @@ export const consoleErrorsMeta = definePluginMeta({
       zh: '附上标注前最近记录到的控制台报错和警告。',
     },
   ),
-  supports: ['sdk', 'extension'],
+  supports: ['sdk'],
   capabilities: ['read:dom'],
   defaultEnabled: false,
   status: 'ready',

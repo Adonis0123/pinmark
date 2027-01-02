@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import type { SnapdomFn } from '@ua/browser';
 import { captureDisplayMediaViewport, captureSnapdomViewport } from '@ua/browser';
-import type { HostKind, OutputPayload, OutputPlugin, Wordings } from '@ua/core';
+import type { OutputPayload, OutputPlugin, Wordings } from '@ua/core';
 import { createPluginHost, setEnvironment, UNTRUSTED_NOTICE } from '@ua/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ENV, fakeClipboard, fakeCompositor, mediaSession, pinned } from '../test/helpers.js';
@@ -213,34 +213,32 @@ describe('catalog', () => {
 });
 
 describe('defaultPlugins', () => {
-  it('passes core registration and setup for sdk and extension without patching console or fetch', async () => {
-    for (const host of ['sdk', 'extension'] as const satisfies readonly HostKind[]) {
-      const before = [console.error, globalThis.fetch];
-      const plugins = defaultPlugins(host);
-      const { ready, failed } = await createPluginHost({ host, plugins }).setup();
-      expect(failed, host).toEqual([]);
-      expect(ready, host).toEqual([
-        'media-element',
-        'dom-hybrid-enricher',
-        'env-context',
-        'memory-only',
-        'image-edit-prompt',
-        'ai-clipboard-som',
-        'screenshot-export',
-        'json-export',
-        ...(host === 'sdk' ? ['page-screenshot-display-media'] : []),
-      ]);
-      expect([console.error, globalThis.fetch], host).toEqual(before);
-    }
+  it('passes core registration and setup without patching console or fetch', async () => {
+    const before = [console.error, globalThis.fetch];
+    const plugins = defaultPlugins('sdk');
+    const { ready, failed } = await createPluginHost({ host: 'sdk', plugins }).setup();
+    expect(failed).toEqual([]);
+    expect(ready).toEqual([
+      'media-element',
+      'dom-hybrid-enricher',
+      'env-context',
+      'memory-only',
+      'image-edit-prompt',
+      'ai-clipboard-som',
+      'screenshot-export',
+      'json-export',
+      'page-screenshot-display-media',
+    ]);
+    expect([console.error, globalThis.fetch]).toEqual(before);
   });
 });
 
 describe('createPlugins', () => {
   it('makes the history store the active one once it is switched on', async () => {
-    const { plugins } = createPlugins('extension', ports, {
+    const { plugins } = createPlugins('sdk', ports, {
       'indexeddb-history': { enabled: true },
     });
-    const host = createPluginHost({ host: 'extension', plugins });
+    const host = createPluginHost({ host: 'sdk', plugins });
     await host.setup();
     expect(await host.purgeExpired()).toBe(3);
   });

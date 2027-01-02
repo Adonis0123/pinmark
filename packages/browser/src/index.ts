@@ -19,7 +19,7 @@ export { isGeneratedId } from './dom/describe.js';
 export { findMagneticTarget, seenBoxOf } from './dom/magnet.js';
 export type { FindMagneticTargetOptions, MagneticTarget } from './dom/magnet.js';
 export { isPrivateElement, isSensitiveField } from './dom/privacy-predicates.js';
-export { MAX_ATTRIBUTE, MAX_TEXT, RAW_TEXT_LIMIT, readInteractiveState } from './dom/reader.js';
+export { RAW_TEXT_LIMIT, readInteractiveState } from './dom/reader.js';
 export { resolveArrowEnds, resolveDomAt } from './dom/resolve.js';
 export type { ResolveDomOptions } from './dom/resolve.js';
 export { measureViewport } from './dom/viewport.js';
