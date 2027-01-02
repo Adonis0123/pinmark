@@ -18,7 +18,7 @@ export const failedRequestsMeta = definePluginMeta({
       zh: '附上标注前最近失败的 fetch 和 XHR 网络请求摘要。',
     },
   ),
-  supports: ['sdk', 'extension'],
+  supports: ['sdk'],
   capabilities: ['read:dom'],
   defaultEnabled: false,
   status: 'ready',

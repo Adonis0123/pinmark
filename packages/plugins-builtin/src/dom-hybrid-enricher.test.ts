@@ -125,7 +125,7 @@ describe('dom-hybrid-enricher', () => {
     });
   });
 
-  it('asks the other context first when the frame offers it', async () => {
+  it('asks the resolver of the frame first when it has one', async () => {
     const domHit = port();
     const resolveDomAt = vi.fn(async (): Promise<DomEnrichment> => ({ status: 'detached' }));
     const dom = await enrich(createDomHybridEnricher({ domHit }), { resolveDomAt });

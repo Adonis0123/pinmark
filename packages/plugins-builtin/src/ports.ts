@@ -146,7 +146,7 @@ export type ClipboardAction = 'copy-text' | 'copy-png' | 'download';
 export type BuiltinPorts = {
   domHit?: DomHitPort;
   sessionStore?: SessionStorePort;
-  /** Default: CORS `fetch`. The extension injects one that goes through its service worker. */
+  /** Default: CORS `fetch`. */
   fetchImage?: FetchImage;
   /**
    * Default: one built on `fetchImage`. Give the same instance to `withLazyPixels`, otherwise a

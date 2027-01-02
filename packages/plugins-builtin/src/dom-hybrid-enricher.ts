@@ -8,7 +8,7 @@ export const domHybridMeta = definePluginMeta({
   kind: 'enricher',
   label: '网页元素信息',
   description: '记录落点对应的网页元素（选择器、可见文字、样式），帮 AI 找到位置。',
-  supports: ['sdk', 'extension'],
+  supports: ['sdk'],
   capabilities: ['read:dom'],
   defaultEnabled: true,
   status: 'ready',
@@ -99,7 +99,7 @@ export function createDomHybridEnricher(
       }
 
       let dom: DomEnrichment;
-      // In the extension the page DOM lives in another context, so its resolver goes first.
+      // A page screenshot brings a resolver bound to its own DOM snapshot, so that goes first.
       if (remote) dom = await remote(item.shape, signal);
       else if (domHit) dom = await domHit.resolveAt(item.shape, resolveOptions);
       else dom = { status: 'unavailable', reason: 'No DOM access in this host' };

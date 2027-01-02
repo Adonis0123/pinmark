@@ -26,7 +26,7 @@ export const screenshotExportMeta = definePluginMeta({
       zh: '不带文字，直接复制或下载 PNG，也可以只导出框选的区域。',
     },
   ),
-  supports: ['sdk', 'extension'],
+  supports: ['sdk'],
   capabilities: ['read:clean-image', 'read:redacted-image'],
   defaultEnabled: true,
   status: 'ready',

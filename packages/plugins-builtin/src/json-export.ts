@@ -32,7 +32,7 @@ export const jsonExportMeta = definePluginMeta({
       zh: '把脱敏后的标注、网页数据和环境信息复制或下载为格式化的 JSON。',
     },
   ),
-  supports: ['sdk', 'extension'],
+  supports: ['sdk'],
   capabilities: [],
   defaultEnabled: true,
   status: 'ready',

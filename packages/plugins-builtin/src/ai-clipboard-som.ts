@@ -32,7 +32,7 @@ export const aiClipboardSomMeta = definePluginMeta({
       zh: '生成带编号的截图，以及分区的 Markdown：你的标注、网页数据和环境信息分开写。参考图存成文件。',
     },
   ),
-  supports: ['sdk', 'extension'],
+  supports: ['sdk'],
   capabilities: ['read:clean-image', 'read:redacted-image'],
   defaultEnabled: true,
   status: 'ready',

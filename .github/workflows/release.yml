@@ -18,8 +18,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Holds no credential, so the tests, the linter, the typecheck and the build of the extension zip run
-  # away from the OIDC token.
+  # Holds no credential, so the build, the typecheck, the linter and the tests run away from the OIDC
+  # token.
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 10

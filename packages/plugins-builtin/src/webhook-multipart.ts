@@ -31,7 +31,7 @@ export const webhookMultipartMeta = definePluginMeta({
       zh: '把标注、环境信息、截图和参考图一起 POST 到你填的网址，用于工单或自动化。',
     },
   ),
-  supports: ['sdk', 'extension'],
+  supports: ['sdk'],
   capabilities: ['read:clean-image', 'read:redacted-image', 'network'],
   defaultEnabled: false,
   status: 'ready',

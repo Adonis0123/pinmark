@@ -12,7 +12,7 @@ export const mediaElementMeta = definePluginMeta({
   kind: 'capture',
   label: '图片、画布和视频帧',
   description: '把页面里的图片、canvas 或视频当前帧变成可标注的画面，原图字节不改动。',
-  supports: ['sdk', 'extension'],
+  supports: ['sdk'],
   capabilities: ['read:clean-image', 'network'],
   defaultEnabled: true,
   status: 'ready',

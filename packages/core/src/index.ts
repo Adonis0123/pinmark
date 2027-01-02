@@ -1,6 +1,5 @@
 export type * from './types.js';
 export * from './errors.js';
-export * from './ownership.js';
 export * from './validate.js';
 export * from './geometry.js';
 export * from './attachment-limits.js';
